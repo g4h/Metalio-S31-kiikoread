@@ -19,6 +19,24 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
   - FT6336U 20ms idle fallback polling, lift-only tap capture, widened bottom clamp, and full-width reader tap area.
   - Four shutdown choices in Device Settings: immediate power-off, light sleep 10m -> power-off, light sleep 30m -> power-off, or never power-off.
 
+### TF Card Update Guide (Recommended)
+
+> **Prerequisite**: Your device must already have a compatible **kiikoread Metalio S31 base** installed. If you are still on stock vendor firmware, install kiikoread first via the [official web installer](https://kiikoread.com/?device=metalio#flash-action) or a full 4-file serial flash — **never flash a single application `.bin` to `0x0`**.
+
+1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-0.3.3-rc107-anki10.bin` to `Metalio-S31-update.bin`).
+2. **Copy to TF card root**: Place `Metalio-S31-update.bin` in the root directory of your TF card (`/sdcard/Metalio-S31-update.bin`, not inside a subfolder).
+3. **Insert TF card**: Ensure sufficient battery (> 30% recommended) and insert the TF card into the device.
+4. **Open System Update**: On the device, go to **Settings → System Update → TF Card Update** (tap **Re-check TF card** if not detected immediately).
+5. **Confirm install**: Once the target version (e.g. `0.3.3-rc107-anki10`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
+6. **Wait for reboot**: Flashing takes a short while — **do not power off or remove the TF card** during flashing. The device reboots automatically into the updated OTA slot while preserving books, fonts, Anki progress (`.kprog`), and settings.
+
+### Acknowledgments
+
+Special thanks to the original authors and upstream projects that made this possible:
+- **[wegooo-cell](https://github.com/wegooo-cell)**, original author of [Metalio-S31-kiikoread](https://github.com/wegooo-cell/Metalio-S31-kiikoread) and [read-pico-reader](https://github.com/wegooo-cell/read-pico-reader), for the kiikoread reader architecture and E-Ink waveform engineering.
+- **[CloudZao/Metalio-E-INK4-Plus](https://github.com/CloudZao/Metalio-E-INK4-Plus)** for the official Metalio S31 hardware, audio, and sleep reference implementation.
+- **FSRS (open-spaced-repetition)** for the open-source spaced repetition scheduling research.
+
 ## Current official release: rc104
 
 - [Web installer and version selection](https://kiikoread.com/?device=metalio&version=rc104#flash-action)

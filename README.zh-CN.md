@@ -19,6 +19,24 @@
   - 修复 FT6336U 间歇性断触与边缘点按无响应（20ms 空闲补偿轮询 + 纯抬起短按兜底 + 放宽底部边缘坐标与全屏点击区）。
   - 系统设置中关机睡眠扩展为 4 档：`立即断电`、`浅睡 10 分钟关机`、`浅睡 30 分钟关机`、`永不关机`。
 
+### TF 卡卡刷升级步骤（推荐）
+
+> **前提条件**：设备当前已经刷好兼容的 **kiikoread Metalio S31 底包**。如果你目前还是 Metalio 官方原厂固件，请先通过 [kiikoread 官网](https://kiikoread.com/?device=metalio#flash-action) 或四件套完整线刷一次进入 kiikoread 系统，**切勿直接把单个应用 `.bin` 写入 `0x0`**。
+
+1. **下载升级包**：从本仓库 [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) 下载 `Metalio-S31-update.bin`（若下载的是 `kiikoread-metalio47-0.3.3-rc107-anki10.bin`，请将其重命名为 `Metalio-S31-update.bin`）。
+2. **拷贝到 TF 卡根目录**：将 `Metalio-S31-update.bin` 直接放在 TF 卡根目录（路径为 `/sdcard/Metalio-S31-update.bin`，不要放进子文件夹）。
+3. **插入设备**：确保电量充足（建议 > 30%），将 TF 卡插回设备。
+4. **进入系统升级**：在设备桌面打开 **设置 → 系统升级 → TF 卡升级**（如未立即识别到版本，点击 **重新检查 TF 卡**）。
+5. **确认写入**：看到识别出的目标版本号（如 `0.3.3-rc107-anki10`）后，点击 **安装 TF 卡升级包**，再点击 **确认 TF 卡升级**。
+6. **等待自动重启**：刷写约需数十秒，期间**请勿断电或拔卡**，写入校验完成后会自动重启进入新系统。卡刷不会清除书籍、字体、背单词进度（`.kprog`）和现有设置。
+
+### 致谢
+
+衷心感谢以下开源作者与项目提供的坚实基础：
+- 感谢 **kiikoread 原作者 [wegooo-cell](https://github.com/wegooo-cell)** 开源的 [Metalio-S31-kiikoread](https://github.com/wegooo-cell/Metalio-S31-kiikoread) 与 [read-pico-reader](https://github.com/wegooo-cell/read-pico-reader) 优秀阅读固件框架与墨水屏波形优化。
+- 感谢 **[CloudZao/Metalio-E-INK4-Plus](https://github.com/CloudZao/Metalio-E-INK4-Plus)** 提供的 Metalio S31 官方硬件与音频/睡眠底层参考实现。
+- 感谢 **FSRS（open-spaced-repetition）** 开源记忆调度算法研究与社区支持。
+
 ## 当前正式版：rc104
 
 - [官网在线刷机与版本选择](https://kiikoread.com/?device=metalio&version=rc104#flash-action)
