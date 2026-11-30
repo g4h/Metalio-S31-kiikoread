@@ -4,7 +4,7 @@ Publicly available kiikoread firmware sources adapted for **Metalio E-INK4 Plus 
 
 [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Web installer](https://kiikoread.com/?device=metalio#flash-action) · [Pico project](https://github.com/wegooo-cell/read-pico-reader)
 
-## Fork Enhancements (v0.3.3-rc107-anki10)
+## Fork Enhancements (v0.3.3-rc107-anki12)
 
 Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
 
@@ -13,9 +13,10 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
   - **FSRS-4.5** (default, configurable `85% / 90% / 95%` target retention) and classic **SM-2** schedulers, plus minute-level learning steps (`1m/10m`, `1/5/15m`, `5/20m`, instant) with a 20-minute Learn Ahead window.
   - Enlarged meaning/example typography with automatic multi-page pagination (swipe, tap, or key paging) and a large 4-cell Anki rating bar with interval previews.
   - Offline 16 kHz IMA-ADPCM word audio playback via S31 UART1 + I2S0 + NS4150B PA, with side volume-key control and per-deck mute toggle.
-  - Undo stack, learning statistics view (today's progress, mastery breakdown, 7-day forecast), and configurable bottom capacitive key modes (`Home/Paging` default vs `Answer/Rate`).
-  - PC converter [tools/apkg_to_kiiko.py](tools/apkg_to_kiiko.py) converts `.apkg` decks + audio into `.kanki` files for TF card `/anki/` (do not redistribute copyrighted `.apkg`/`.kanki` decks).
-- **Touch & Power Improvements**:
+  - Undo stack, learning statistics view (today's progress, mastery breakdown, 7-day forecast), and configurable bottom capacitive key modes (`Home/Paging` default vs `Answer + Again/Good/Easy` where Left=Again, Mid=Good, Right=Easy).
+  - PC converter [tools/apkg_to_kiiko.py](tools/apkg_to_kiiko.py) converts `.apkg` decks + audio into `.kanki` files for TF card `/anki/` (see guide below; do not redistribute copyrighted `.apkg`/`.kanki` decks).
+- **Reader Interaction, Touch & Power Improvements**:
+  - 0ms center single-tap fullscreen toggle on text pages (keeping double-tap zoom on image pages), vertical swipe page turning in all tap modes, compact `%u/%u · %u%%` reader footer, and reading-line format restore.
   - FT6336U 20ms idle fallback polling, lift-only tap capture, widened bottom clamp, and full-width reader tap area.
   - Four shutdown choices in Device Settings: immediate power-off, light sleep 10m -> power-off, light sleep 30m -> power-off, or never power-off.
 
@@ -23,12 +24,36 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
 
 > **Prerequisite**: Your device must already have a compatible **kiikoread Metalio S31 base** installed. If you are still on stock vendor firmware, install kiikoread first via the [official web installer](https://kiikoread.com/?device=metalio#flash-action) or a full 4-file serial flash — **never flash a single application `.bin` to `0x0`**.
 
-1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-0.3.3-rc107-anki10.bin` to `Metalio-S31-update.bin`).
+1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-0.3.3-rc107-anki12.bin` to `Metalio-S31-update.bin`).
 2. **Copy to TF card root**: Place `Metalio-S31-update.bin` in the root directory of your TF card (`/sdcard/Metalio-S31-update.bin`, not inside a subfolder).
 3. **Insert TF card**: Ensure sufficient battery (> 30% recommended) and insert the TF card into the device.
 4. **Open System Update**: On the device, go to **Settings → System Update → TF Card Update** (tap **Re-check TF card** if not detected immediately).
-5. **Confirm install**: Once the target version (e.g. `0.3.3-rc107-anki10`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
+5. **Confirm install**: Once the target version (e.g. `0.3.3-rc107-anki12`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
 6. **Wait for reboot**: Flashing takes a short while — **do not power off or remove the TF card** during flashing. The device reboots automatically into the updated OTA slot while preserving books, fonts, Anki progress (`.kprog`), and settings.
+
+### Creating & Installing Anki Decks (.kanki)
+
+1. **Prepare an `.apkg` deck**: In Anki Desktop, select your deck and choose **File → Export**, format **Anki Deck Package (`.apkg`)**; check **Include media** if you want offline word pronunciation audio.
+2. **Install Python dependencies on PC** (Python 3.10+):
+   ```bash
+   pip install av numpy
+   ```
+3. **Convert `.apkg` to `.kanki`**:
+   ```bash
+   python tools/apkg_to_kiiko.py input.apkg output.kanki
+
+   # Optional flags:
+   # --name "Display Name"   Override deck title on device (<= 31 UTF-8 bytes)
+   # --limit 100             Convert only the first N notes for quick testing
+   python tools/apkg_to_kiiko.py input.apkg coca20000.kanki --name "COCA 20000"
+   ```
+   The converter strips HTML tags, extracts word/phonetic/meaning/example fields, and transcodes embedded MP3/OGG/WAV clips into 16 kHz mono IMA-ADPCM audio inside a single `.kanki` file.
+4. **Where to place `.kanki` on the TF card**:
+   - **Recommended path**: Create an `anki` folder in the TF card root and copy `.kanki` files into **`/anki/`** (device path `/sdcard/anki/xxx.kanki`, e.g. `E:\anki\coca20000.kanki`).
+   - **Other auto-scanned paths**: `/Anki/` and the TF card root `/` are also scanned automatically; tap **Refresh** on the Anki deck list after adding new files.
+   - **Sidecar files**: `<deck>.kanki.kprog` (learning progress), `<deck>.kanki.kcfg` (deck settings), and `/sdcard/anki/.last_deck` (last opened deck) are created automatically beside your deck — keep `.kprog` and `.kcfg` when backing up or migrating TF cards.
+5. **Open on device**: Go to **Home → Anki** and select your deck, or tap any `.kanki` file directly inside **File Manager**.
+6. **Copyright notice**: Only convert decks for personal study; do not redistribute copyrighted `.apkg` or `.kanki` files in public repositories.
 
 ### Acknowledgments
 

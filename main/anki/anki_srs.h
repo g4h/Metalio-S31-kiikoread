@@ -112,7 +112,7 @@ typedef enum {
 
 typedef enum {
     ANKI_CAP_KEYS_NAV = 0,   /* default: left=Home, mid/right=Prev/Next page */
-    ANKI_CAP_KEYS_RATE = 1,  /* study: any key=Show Answer; revealed: left=Hard, mid=Good, right=Easy */
+    ANKI_CAP_KEYS_RATE = 1,  /* study: any key=Show Answer; revealed: left=Again, mid=Good, right=Easy */
 } anki_cap_key_mode_t;
 
 /* When FSRS is active and (ease_x100 & 0x8000) is set, bits 0..10 store FSRS D * 100 (100..1000). */

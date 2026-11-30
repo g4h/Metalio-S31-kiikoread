@@ -792,7 +792,7 @@ static void render_settings(uint8_t *fb) {
         (s_cfg.scheduler == ANKI_SCHED_FSRS) ? "FSRS-4.5" : "SM-2",
         ret_val,
         s_cfg.muted ? "开启" : "关闭",
-        (s_cfg.cap_key_mode == ANKI_CAP_KEYS_RATE) ? "答题(难/良/简)" : "返回/翻页",
+        (s_cfg.cap_key_mode == ANKI_CAP_KEYS_RATE) ? "答题(重/良/简)" : "返回/翻页",
     };
     for (int row = 0; row < 10; ++row) {
         EpdRect box = setting_row_rect(row);
@@ -1318,7 +1318,7 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
             }
             return APP_REDRAW_NONE;
         }
-        if (key == UI_KEY_2) return rate_current(ANKI_RATE_HARD);
+        if (key == UI_KEY_2) return rate_current(ANKI_RATE_AGAIN);
         if (key == UI_KEY_1) return rate_current(ANKI_RATE_GOOD);
         if (key == UI_KEY_3) return rate_current(ANKI_RATE_EASY);
         return APP_REDRAW_NONE;

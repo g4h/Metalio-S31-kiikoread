@@ -4,7 +4,7 @@
 
 [English](README.md) · [日本語](README.ja-JP.md) · [官网刷机](https://kiikoread.com/?device=metalio#flash-action) · [Pico 项目](https://github.com/wegooo-cell/read-pico-reader)
 
-## 当前修改版特性（v0.3.3-rc107-anki10）
+## 当前修改版特性（v0.3.3-rc107-anki12）
 
 基于上游 `wegooo-cell/Metalio-S31-kiikoread` 定制增强，新增离线 Anki 背单词与多项阅读体验改进：
 
@@ -13,9 +13,10 @@
   - **FSRS-4.5 与 SM-2 双记忆算法**：默认启用 FSRS-4.5（支持设定目标留存率 `85% / 90% / 95%`），也可在牌组设置中切回经典 SM-2；内置分钟级学习步骤（默认 `1分 / 10分`，支持 `1/5/15分`、`5分/20分`、`立即复习`）及 20 分钟提前学习（Learn Ahead）。
   - **大字号与多页翻页**：释义与例句大幅加粗放大，支持超出一页时自动分页，并可通过滑屏、左右点按、侧边翻页键及底部电容键翻页；底部四格 Anki 评分按钮加大并带间隔时间提示。
   - **S31 离线单词发音**：通过 ESP32-S31 UART1 + I2S0 + NS4150B 功放解码播放词库内置 16 kHz IMA-ADPCM 语音，支持自动朗读、侧边音量键调节（`0~100%`）与设置内一键静音。
-  - **撤销、设置与学习统计**：顶部工具栏支持多步撤销（Undo）、查看今日学习与掌握分布/7日复习预测统计页，以及自定义底部三颗电容键模式（默认 `返回/翻页`，可切换为 `显示答案 + 困难/良好/简单`）。
-  - **词库转换工具**：使用 [tools/apkg_to_kiiko.py](tools/apkg_to_kiiko.py) 将 `.apkg` 转为 `.kanki` 后放入 TF 卡 `/anki/` 目录即可离线学习（请勿上传受版权保护的第三方词库）。
-- **触控与电源改进**：
+  - **撤销、设置与学习统计**：顶部工具栏支持多步撤销（Undo）、查看今日学习与掌握分布/7日复习预测统计页，以及自定义底部三颗电容键模式（默认 `返回/翻页`，可切换为 `显示答案 + 重来/良好/简单`，对应左键=重来 Again、中键=良好 Good、右键=简单 Easy）。
+  - **词库转换工具**：使用 [tools/apkg_to_kiiko.py](tools/apkg_to_kiiko.py) 将 `.apkg` 转为 `.kanki` 后放入 TF 卡 `/anki/` 目录即可离线学习（详情见下方词库制作说明；请勿上传受版权保护的第三方词库）。
+- **阅读交互与触控/电源改进**：
+  - 正文页中间单击 0ms 瞬时进退全屏（含图片页保留双击缩放）、所有点击模式下均支持上下滑翻页、精简阅读底栏（`%u/%u · %u%%`）及行距/格式记忆恢复。
   - 修复 FT6336U 间歇性断触与边缘点按无响应（20ms 空闲补偿轮询 + 纯抬起短按兜底 + 放宽底部边缘坐标与全屏点击区）。
   - 系统设置中关机睡眠扩展为 4 档：`立即断电`、`浅睡 10 分钟关机`、`浅睡 30 分钟关机`、`永不关机`。
 
@@ -23,12 +24,36 @@
 
 > **前提条件**：设备当前已经刷好兼容的 **kiikoread Metalio S31 底包**。如果你目前还是 Metalio 官方原厂固件，请先通过 [kiikoread 官网](https://kiikoread.com/?device=metalio#flash-action) 或四件套完整线刷一次进入 kiikoread 系统，**切勿直接把单个应用 `.bin` 写入 `0x0`**。
 
-1. **下载升级包**：从本仓库 [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) 下载 `Metalio-S31-update.bin`（若下载的是 `kiikoread-metalio47-0.3.3-rc107-anki10.bin`，请将其重命名为 `Metalio-S31-update.bin`）。
+1. **下载升级包**：从本仓库 [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) 下载 `Metalio-S31-update.bin`（若下载的是 `kiikoread-metalio47-0.3.3-rc107-anki12.bin`，请将其重命名为 `Metalio-S31-update.bin`）。
 2. **拷贝到 TF 卡根目录**：将 `Metalio-S31-update.bin` 直接放在 TF 卡根目录（路径为 `/sdcard/Metalio-S31-update.bin`，不要放进子文件夹）。
 3. **插入设备**：确保电量充足（建议 > 30%），将 TF 卡插回设备。
 4. **进入系统升级**：在设备桌面打开 **设置 → 系统升级 → TF 卡升级**（如未立即识别到版本，点击 **重新检查 TF 卡**）。
-5. **确认写入**：看到识别出的目标版本号（如 `0.3.3-rc107-anki10`）后，点击 **安装 TF 卡升级包**，再点击 **确认 TF 卡升级**。
+5. **确认写入**：看到识别出的目标版本号（如 `0.3.3-rc107-anki12`）后，点击 **安装 TF 卡升级包**，再点击 **确认 TF 卡升级**。
 6. **等待自动重启**：刷写约需数十秒，期间**请勿断电或拔卡**，写入校验完成后会自动重启进入新系统。卡刷不会清除书籍、字体、背单词进度（`.kprog`）和现有设置。
+
+### 如何自己制作 Anki 词库（.kanki）与存放位置
+
+1. **准备 `.apkg` 词库**：在电脑端 Anki（Anki Desktop）中选择需要导出的牌组，点击 **文件 → 导出**，导出格式选择 **Anki 牌组包（`.apkg`）**；如果需要离线单词发音，请勾选 **包含媒体（Include media）**。
+2. **安装电脑端转换依赖**（Python 3.10+）：
+   ```bash
+   pip install av numpy
+   ```
+3. **运行转换脚本生成 `.kanki`**：
+   ```bash
+   python tools/apkg_to_kiiko.py 你的词库.apkg 输出词库.kanki
+
+   # 可选参数：
+   # --name "自定义显示名"   指定设备上显示的牌组名（UTF-8 最多 31 字节，默认取牌组名或文件名）
+   # --limit 100            仅转换前 N 条卡片（适合先小规模测试）
+   python tools/apkg_to_kiiko.py 你的词库.apkg coca20000.kanki --name "COCA 20000"
+   ```
+   脚本会自动清理卡片 HTML 标签、提取单词/音标/释义/例句，并将内嵌 MP3/OGG/WAV 音频转码为 16 kHz 单声道 IMA-ADPCM 打包进单个 `.kanki` 文件。
+4. **词库放到 TF 卡的哪里**：
+   - **推荐路径**：在 TF 卡根目录新建 `anki` 文件夹，将生成的 `.kanki` 文件放入 **`TF卡:\anki\`**（设备内路径 `/sdcard/anki/xxx.kanki`，例如 `E:\anki\coca20000.kanki`）。
+   - **其他自动扫描路径**：也支持 `/Anki/` 目录或直接放在 TF 卡根目录 `/`；若新拷贝了词库，在背单词词库页点右上角 **刷新** 即可重新扫描。
+   - **伴生数据文件说明**：学习后会在 `.kanki` 同目录自动生成 `<词库名>.kanki.kprog`（学习进度）与 `<词库名>.kanki.kcfg`（牌组设置），以及 `/sdcard/anki/.last_deck`（上次词库记忆）。更换 TF 卡或备份进度时请一并保留 `.kprog` 和 `.kcfg`。
+5. **在设备上打开学习**：点击 **首页 → 背单词** 选择词库即可开始，也可以在 **文件管理** 中直接点击任意 `.kanki` 文件打开。
+6. **版权提示**：请仅转换个人学习用词库，切勿将受版权保护的 `.apkg` / `.kanki` 词库上传至公开仓库。
 
 ### 致谢
 
