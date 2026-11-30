@@ -70,3 +70,11 @@ static inline int book_reader_tap_feed_any(book_reader_tap_t *tap, EpdRect body,
     *tap = (book_reader_tap_t){true, direction, now_ms, x, y};
     return expired;
 }
+static inline int book_reader_tap_feed_instant_center(book_reader_tap_t *tap, EpdRect body,
+                                                      int x, int y, bool vertical, bool rtl) {
+    const int direction = book_reader_tap_direction(body, x, y, vertical, rtl);
+    tap->pending = false;
+    if (!direction) return 0;
+    if (book_reader_center(body, x, y)) return BOOK_READER_TAP_FULLSCREEN;
+    return direction;
+}

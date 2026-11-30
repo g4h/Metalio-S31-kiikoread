@@ -372,6 +372,7 @@ static struct {
 static bool s_indent_feedback_pending;
 static void reader_indent_hold_cancel(void);
 static bool s_reader_fullscreen;
+static uint8_t s_last_reading_line = 1;
 static bool s_shelf_key_mode,s_shelf_key_paint_pending;
 static int s_shelf_key_pressed,s_shelf_key_delta;
 static int64_t s_shelf_key_until;
@@ -2542,7 +2543,12 @@ static void draw_rule_settings(uint8_t *fb) {
         reader_panel_text_vc(fb, controls[i].x + controls[i].width / 2,
                    controls[i].y + controls[i].height / 2, 22, labels[i], EPD_DRAW_ALIGN_CENTER, false);
     }
-    if (!selected) reader_panel_text(fb, 42, 1080, 18, "选择虚线或点线后可调整位置", EPD_DRAW_ALIGN_LEFT, false);
+    if (!selected) {
+        char hint[80];
+        snprintf(hint, sizeof(hint), "格式已保留（偏移 %+d），再点「无」可一键恢复",
+                 app_settings_book_reading_line_offset());
+        reader_panel_text(fb, 42, 1080, 18, hint, EPD_DRAW_ALIGN_LEFT, false);
+    }
     EpdRect done = {36, 1113, 612, 72};
     ui_fill_round_rect(fb, done, 20, UI_GRAY_BLACK);
     reader_panel_text_vc(fb, 342, 1149, 23, "返回字体设置", EPD_DRAW_ALIGN_CENTER, true);
@@ -3751,7 +3757,7 @@ static void draw_reader_outer(uint8_t *fb,size_t page) {
         reader_footer_chapter_name(chapter_name, sizeof(chapter_name));
         const int footer_px = 24;
         char progress[48];
-        snprintf(progress, sizeof(progress), "%u/%u · 全书 %u%%",
+        snprintf(progress, sizeof(progress), "%u/%u · %u%%",
                  (unsigned)page + 1, (unsigned)book_layout_page_count(), percent(page));
         char chapter_line[192];
         snprintf(chapter_line, sizeof(chapter_line), "%s%s",
@@ -6050,6 +6056,7 @@ static app_redraw_t toggle_reader_fullscreen(app_ctx_t* ctx) {
     prepare_inline_image();
     s_jump_offset = SIZE_MAX;
     s_reader_panel = READER_PANEL_NONE;
+    s_reader_cleanup = false;
     save_progress();
     return APP_REDRAW_PAGE;
 }
@@ -6667,8 +6674,20 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         }
         for (int i = 0; i < 3; ++i) {
             if (!ui_rect_hit(rule_style_rect(i), x, y)) continue;
-            app_settings_set_book_reading_line((uint8_t)i);
-            book_layout_set_reading_line((unsigned)i);
+            uint8_t cur = app_settings_book_reading_line();
+            uint8_t next = (uint8_t)i;
+            if (i == 0) {
+                if (cur > 0) {
+                    s_last_reading_line = cur;
+                    next = 0;
+                } else {
+                    next = (s_last_reading_line >= 1 && s_last_reading_line <= 2) ? s_last_reading_line : 1;
+                }
+            } else {
+                s_last_reading_line = (uint8_t)i;
+            }
+            app_settings_set_book_reading_line(next);
+            book_layout_set_reading_line((unsigned)next);
             invalidate_prep();
             return APP_REDRAW_PAGE;
         }
@@ -7180,9 +7199,9 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
             ? book_reader_tap_feed_any(&s_reader_tap, tap_area, x, y,
                                        app_settings_reader_vertical_turn(),
                                        app_settings_book_vertical(), ctx->now_ms)
-            : book_reader_tap_feed(&s_reader_tap, tap_area, x, y,
-                                   app_settings_reader_vertical_turn(),
-                                   app_settings_book_vertical(), ctx->now_ms);
+            : book_reader_tap_feed_instant_center(&s_reader_tap, tap_area, x, y,
+                                                  app_settings_reader_vertical_turn(),
+                                                  app_settings_book_vertical());
         if (target == BOOK_READER_TAP_FULLSCREEN) {
             // 整页插图：双击以点到的那一点为中心放大到 2 倍，再双击回到原始大小；
             // 正文插图：双击进入缩放模式（该图居中 2 倍），再双击退出回正文；
@@ -7277,6 +7296,9 @@ static void on_enter(app_ctx_t* ctx) {
     book_layout_set_first_line_indent(app_settings_book_indent());
     book_layout_set_first_line_indent_adjust(app_settings_book_indent_adjust());
     book_layout_set_reading_line(app_settings_book_reading_line());
+    if (app_settings_book_reading_line() >= 1 && app_settings_book_reading_line() <= 2) {
+        s_last_reading_line = app_settings_book_reading_line();
+    }
     book_layout_set_reading_line_offset(app_settings_book_reading_line_offset());
     // 字体页可能刚改过书内字体开关；回正文时重排当前章，别让用户对着旧排版猜。
     // The font page may have just changed the embedded-face switch; re-typeset this chapter
@@ -7547,10 +7569,14 @@ static bool reader_tools_swipe(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     return true;
 }
 static int reader_swipe_direction(ui_gesture_type_t type, bool vertical) {
+    (void)vertical;
     int direction = 0;
-    if (type == UI_GESTURE_SWIPE_L || (vertical && type == UI_GESTURE_SWIPE_U)) direction = 1;
-    else if (type == UI_GESTURE_SWIPE_R || (vertical && type == UI_GESTURE_SWIPE_D)) direction = -1;
-    if (direction && !vertical && app_settings_book_vertical()) direction = -direction;
+    if (type == UI_GESTURE_SWIPE_L || type == UI_GESTURE_SWIPE_U) direction = 1;
+    else if (type == UI_GESTURE_SWIPE_R || type == UI_GESTURE_SWIPE_D) direction = -1;
+    if (direction && (type == UI_GESTURE_SWIPE_L || type == UI_GESTURE_SWIPE_R) &&
+        app_settings_book_vertical()) {
+        direction = -direction;
+    }
     return direction;
 }
 
