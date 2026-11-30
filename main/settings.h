@@ -39,8 +39,16 @@ const char* app_sleep_mode_name(app_sleep_mode_t mode);
 /// 电源菜单“关机”：false 为彻底断电，true 为先浅睡 10 分钟再由 PMU 软睡断电。
 /// Power-menu shutdown: false powers fully off; true light-sleeps for 10 minutes, then PMU soft-sleeps.
 #endif
+enum {
+    APP_SHUTDOWN_IMMEDIATE = 0,
+    APP_SHUTDOWN_LIGHT_10M = 1,
+    APP_SHUTDOWN_LIGHT_30M = 2,
+    APP_SHUTDOWN_NEVER = 3,
+};
 bool app_settings_staged_shutdown(void);
 void app_settings_set_staged_shutdown(bool staged);
+uint8_t app_settings_shutdown_mode(void);
+void app_settings_set_shutdown_mode(uint8_t mode);
 /// 电源键开机次数：1 单击开机，2 双击开机；默认 1，已保存的选择继续保留。
 /// Power-key boot presses: 1 boots on a single press, 2 needs a double click; defaults to 1 and retains an explicit saved choice.
 uint8_t app_settings_wake_presses(void);

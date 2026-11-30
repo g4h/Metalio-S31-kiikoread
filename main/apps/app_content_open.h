@@ -17,6 +17,7 @@ bool app_book_request_resume(const char *path, bool fullscreen);
 /// 仅导出已打开阅读上下文。/ Export only an already open reader context.
 bool app_book_resume_context(char *path, size_t capacity, bool *fullscreen);
 bool app_image_request_open(const char *path);
+bool app_anki_request_open(const char *path);
 void app_files_request_folder(int folder);
 void app_book_request_manage(void);
 bool app_book_reader_body_visible(void);
@@ -28,6 +29,7 @@ bool app_image_request_lock_picker(const char *path, bool transparent);
 void app_device_settings_resume_lock_style(void);
 /// 阅读音量键固定翻页；非阅读返回false，由原页面处理。/ Fixed volume turns in the reader; false delegates non-reader views to their existing keys.
 bool app_book_volume_key(app_ctx_t *ctx, int direction, app_redraw_t *redraw);
+bool app_anki_volume_key(app_ctx_t *ctx, int direction, app_redraw_t *redraw);
 /// 仅当前正文允许AI书签，复用原书签保存/提示。/ AI bookmark only on the visible reader body, using existing persistence/notices.
 bool app_book_ai_bookmark(void);
 #endif

@@ -360,8 +360,12 @@ app_wake_source_t app_light_sleep_wait_timed(sc7a20h_handle_t acc,uint32_t timeo
     metalio_frontlight(0,50);
     app_wake_source_t wake=APP_WAKE_NONE;
     bool usb_was_blocked=metalio_usb_blocks_sleep();
-    const int64_t off_delay=app_settings_staged_shutdown()?APP_LOCK_OFF_AFTER_US:1;
-    int64_t off_at=s_lock_sleep_touch&&!timeout_ms ? start+off_delay : 0;
+    const uint8_t smode = app_settings_shutdown_mode();
+    const int64_t off_delay = smode == APP_SHUTDOWN_IMMEDIATE ? 1
+        : smode == APP_SHUTDOWN_LIGHT_10M ? APP_LOCK_OFF_AFTER_US
+        : smode == APP_SHUTDOWN_LIGHT_30M ? APP_LOCK_OFF_AFTER_US * 3
+        : 0;
+    int64_t off_at = (s_lock_sleep_touch && !timeout_ms && off_delay > 0) ? start + off_delay : 0;
     int64_t off_retry_at=off_at;
     bool frame_marked=false,frame_mark_attempted=false;
     unsigned light_failures=0;

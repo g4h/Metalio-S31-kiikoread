@@ -450,11 +450,10 @@ static EpdRect time_clock_bounds(void) {return(EpdRect){122,275,460,503};}
 static EpdRect component_clock_bounds(void){return s_view==HOME_COMPONENT?(EpdRect){141,294,420,460}:(EpdRect){24,640,320,350};}
 static EpdRect component_clock_graphics(void){return s_view==HOME_COMPONENT?component_clock_bounds():(EpdRect){24,640,320,326};}
 static bool visible_motion_clock(void){
-    return(s_view==HOME_ROOT&&ui_home_clock_has_motion(clock_style(app_settings_home_component())))
 #if KIIKO_BOARD_METALIO47
-        ;
+    return false;
 #else
-        ||(s_view==HOME_COMPONENT&&ui_home_clock_has_motion(clock_style(s_component_browse)));
+    return (s_view==HOME_COMPONENT&&ui_home_clock_has_motion(clock_style(s_component_browse)));
 #endif
 }
 #if KIIKO_BOARD_METALIO47
@@ -661,12 +660,14 @@ static void render_root(uint8_t *fb) {
     } else label_on(fb,342,410,23,"打开一本书后，会在这里继续阅读",EPD_DRAW_ALIGN_CENTER,0x60,card_gray);
     HOME_STAGE("card_body");
     ui_draw_separator(fb,606,36,612,0x50);
-    if(app_settings_home_component()==APP_HOME_FOLDER) {
-        ui_home_folder_draw(fb,s_folder,s_folder_fast,(EpdRect){24,604,320,350});
-        label(fb,184,985,22,"最近阅读",EPD_DRAW_ALIGN_CENTER,0x50);
-    } else {
-        clock_draw_region(fb,(EpdRect){24,640,320,350},&s_date,app_settings_main_fast_refresh(),clock_style(app_settings_home_component()),(EpdRect){24,640,320,326},s_widget_phase);
-        label(fb,184,985,22,component_name(app_settings_home_component()),EPD_DRAW_ALIGN_CENTER,0x50);
+    {
+        EpdRect anki_card = {36, 650, 296, 310};
+        ui_fill_round_rect(fb, anki_card, 18, card_gray);
+        ui_draw_control_frame(fb, anki_card, 18, 0);
+        label_on(fb, 184, 735, 38, "背单词", EPD_DRAW_ALIGN_CENTER, 0, card_gray);
+        label_on(fb, 184, 800, 22, "Anki 词库与语音", EPD_DRAW_ALIGN_CENTER, 0x40, card_gray);
+        label_on(fb, 184, 880, 22, "点击进入 ›", EPD_DRAW_ALIGN_CENTER, 0x20, card_gray);
+        label(fb, 184, 985, 22, "背单词", EPD_DRAW_ALIGN_CENTER, 0x50);
     }
     HOME_STAGE("component");
     if(s_reading_days_valid) {
@@ -1025,9 +1026,6 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
 #if KIIKO_BOARD_METALIO47
     s_component_warm_after_ms=ctx->now_ms+600;
 #endif
-    if(ev->type==UI_GESTURE_LONG_PRESS&&s_view==HOME_ROOT&&hit((EpdRect){24,640,320,365},ev->x0,ev->y0)) {
-        s_component_browse=app_settings_home_component();s_view=HOME_COMPONENT;s_save_error=false;return APP_REDRAW_PAGE;
-    }
     if(s_view==HOME_COMPONENT&&ev->y0>=250&&ev->y0<970){
         int direction=ev->type==UI_GESTURE_SWIPE_L?1:ev->type==UI_GESTURE_SWIPE_R?-1:0;
         if(ev->type==UI_GESTURE_TAP&&hit((EpdRect){36,472,64,64},ev->x0,ev->y0))direction=-1;
@@ -1075,8 +1073,12 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
     }else {
         int tab=ui_nav_hit(x,y);if(tab>=0){ui_nav_request(ctx,tab);return APP_REDRAW_NONE;}
         if(hit((EpdRect){24,640,320,365},x,y)){
-            if(app_settings_home_component()==APP_HOME_FOLDER){ui_nav_request(ctx,1);return APP_REDRAW_NONE;}
-            s_time_trail.valid=false;s_view=HOME_TIME;s_time_pending=false;s_time_stamp=-1;refresh_days();return APP_REDRAW_PAGE;
+            extern const app_desc_t app_anki;
+#if KIIKO_BOARD_METALIO47
+            (void)metalio_haptic_click();
+#endif
+            ctx->request_app = &app_anki;
+            return APP_REDRAW_NONE;
         }
         if(hit((EpdRect){354,640,294,365},x,y)||hit((EpdRect){510,88,60,60},x,y)) {
             refresh_days();s_goal_draft=app_settings_home_goal_minutes();s_view=HOME_GOAL;s_save_error=false;return APP_REDRAW_PAGE;

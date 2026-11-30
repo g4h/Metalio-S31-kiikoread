@@ -103,8 +103,10 @@ static bool reader_full_pages_valid(uint8_t pages) {
 static app_sleep_mode_t s_sleep = APP_SLEEP_DEEP;
 #if KIIKO_BOARD_METALIO47
 static bool s_staged_shutdown = true;
+static uint8_t s_shutdown_mode = APP_SHUTDOWN_LIGHT_10M;
 #else
 static bool s_staged_shutdown;
+static uint8_t s_shutdown_mode = APP_SHUTDOWN_IMMEDIATE;
 #endif
 static uint8_t s_wake_presses = 1;
 #if KIIKO_BOARD_METALIO47
@@ -229,11 +231,16 @@ void app_settings_init(void) {
     }
     raw = 0;
 #if KIIKO_BOARD_METALIO47
-    if (nvs_get_u8(h, NVS_KEY_SHUTDOWN_MODE, &raw) == ESP_OK && raw <= 1)
+    if (nvs_get_u8(h, NVS_KEY_SHUTDOWN_MODE, &raw) == ESP_OK && raw <= APP_SHUTDOWN_NEVER) {
+        s_shutdown_mode = raw;
+        s_staged_shutdown = raw != APP_SHUTDOWN_IMMEDIATE;
+    }
 #else
-    if (nvs_get_u8(h, NVS_KEY_SHUTDOWN_MODE, &raw) == ESP_OK)
-#endif
+    if (nvs_get_u8(h, NVS_KEY_SHUTDOWN_MODE, &raw) == ESP_OK) {
         s_staged_shutdown = raw == 1;
+        s_shutdown_mode = s_staged_shutdown ? APP_SHUTDOWN_LIGHT_10M : APP_SHUTDOWN_IMMEDIATE;
+    }
+#endif
     raw = 1;
     if (nvs_get_u8(h, NVS_KEY_WAKE_PRESSES, &raw) != ESP_OK || (raw != 1 && raw != 2)) raw = 1;
     s_wake_presses = raw;
@@ -445,19 +452,28 @@ void app_settings_set_sleep_mode(app_sleep_mode_t mode) {
 }
 
 bool app_settings_staged_shutdown(void) { return s_staged_shutdown; }
-void app_settings_set_staged_shutdown(bool staged) {
-    if (staged == s_staged_shutdown) return;
+uint8_t app_settings_shutdown_mode(void) { return s_shutdown_mode; }
+void app_settings_set_shutdown_mode(uint8_t mode) {
+    if (mode > APP_SHUTDOWN_NEVER) mode = APP_SHUTDOWN_LIGHT_10M;
+    if (mode == s_shutdown_mode) return;
 #if KIIKO_BOARD_METALIO47
     nvs_handle_t h;
     if(nvs_open(NVS_NS,NVS_READWRITE,&h)!=ESP_OK) return;
-    esp_err_t err=nvs_set_u8(h,NVS_KEY_SHUTDOWN_MODE,staged?1:0);
+    esp_err_t err=nvs_set_u8(h,NVS_KEY_SHUTDOWN_MODE,mode);
     if(err==ESP_OK) err=nvs_commit(h);
     nvs_close(h);
-    if(err==ESP_OK) s_staged_shutdown=staged;
+    if(err==ESP_OK) {
+        s_shutdown_mode=mode;
+        s_staged_shutdown=(mode!=APP_SHUTDOWN_IMMEDIATE);
+    }
 #else
-    s_staged_shutdown = staged;
-    nvs_put_u8(NVS_KEY_SHUTDOWN_MODE, staged ? 1 : 0);
+    s_shutdown_mode = mode;
+    s_staged_shutdown = (mode != APP_SHUTDOWN_IMMEDIATE);
+    nvs_put_u8(NVS_KEY_SHUTDOWN_MODE, mode);
 #endif
+}
+void app_settings_set_staged_shutdown(bool staged) {
+    app_settings_set_shutdown_mode(staged ? APP_SHUTDOWN_LIGHT_10M : APP_SHUTDOWN_IMMEDIATE);
 }
 uint8_t app_settings_wake_presses(void) { return s_wake_presses; }
 void app_settings_set_wake_presses(uint8_t presses) {

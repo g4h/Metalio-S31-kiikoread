@@ -1426,22 +1426,35 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
 #if KIIKO_BOARD_METALIO47
     if (s_page == SETTINGS_POWER_SLEEP) {
         back_header(fb, "关机睡眠");
-        section(fb, 248, "选择短按与自动锁屏后的省电方式");
-        const char *labels[] = {"浅睡10分钟后关机", "彻底断电"};
-        const char *details[] = {"浅睡可唤醒；关机后重新开机",
-                                 "长按电源键开机"};
-        for (int i = 0; i < 2; ++i) {
-            EpdRect box = {36, 300 + i * 154, 612, 132};
-            bool active = app_settings_staged_shutdown() == (i == 0);
-            settings_card(fb, box, 22, active ? 0xd0 : UI_GRAY_WHITE, 0x70);
-            ui_text(fb, 64, box.y + 23, 24, labels[i], EPD_DRAW_ALIGN_LEFT, false);
-            ui_text(fb, 64, box.y + 79, 20, details[i], EPD_DRAW_ALIGN_LEFT, false);
-            if (active) epd_fill_circle(609, box.y + 66, 8, UI_GRAY_BLACK, fb);
+        section(fb, 232, "选择短按与自动锁屏后的省电方式");
+        const uint8_t modes[] = {
+            APP_SHUTDOWN_LIGHT_10M, APP_SHUTDOWN_LIGHT_30M,
+            APP_SHUTDOWN_NEVER, APP_SHUTDOWN_IMMEDIATE
+        };
+        const char *labels[] = {
+            "浅睡 10 分钟后关机",
+            "浅睡 30 分钟后关机",
+            "永不关机（保持浅睡）",
+            "彻底断电",
+        };
+        const char *details[] = {
+            "浅睡可唤醒；10 分钟后关机",
+            "浅睡可唤醒；30 分钟后关机",
+            "持续浅睡待机，按键直接唤醒",
+            "立即关机，长按电源键开机",
+        };
+        uint8_t cur = app_settings_shutdown_mode();
+        for (int i = 0; i < 4; ++i) {
+            EpdRect box = {36, 286 + i * 116, 612, 102};
+            bool active = cur == modes[i];
+            settings_card(fb, box, 20, active ? 0xd0 : UI_GRAY_WHITE, 0x70);
+            ui_text(fb, 64, box.y + 16, 24, labels[i], EPD_DRAW_ALIGN_LEFT, false);
+            ui_text(fb, 64, box.y + 60, 19, details[i], EPD_DRAW_ALIGN_LEFT, false);
+            if (active) epd_fill_circle(609, box.y + 51, 8, UI_GRAY_BLACK, fb);
         }
-        ui_text(fb, 54, 664, 18, "关机前保存进度并同步 RTC", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 54, 708, 18, "USB 连接时暂缓休眠", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 54, 810, 18, "电源菜单滑动关机始终直接断电", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 54, 866, 20, "设置了锁屏密码时仍需验证", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, 54, 776, 18, "关机前保存进度并同步 RTC", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, 54, 814, 18, "USB 连接时暂缓休眠", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, 54, 852, 18, "电源菜单滑动关机始终直接断电", EPD_DRAW_ALIGN_LEFT, false);
         settings_navigation(fb);
         return;
     }
@@ -1704,6 +1717,10 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
     unsigned minutes=app_settings_auto_lock_minutes();
     if(minutes)snprintf(idle,sizeof(idle),"%u 分钟",minutes);else strcpy(idle,"关闭");
 #if KIIKO_BOARD_METALIO47
+    uint8_t smode = app_settings_shutdown_mode();
+    const char *smode_str = smode == APP_SHUTDOWN_IMMEDIATE ? "彻底断电"
+        : smode == APP_SHUTDOWN_LIGHT_10M ? "浅睡10分钟"
+        : smode == APP_SHUTDOWN_LIGHT_30M ? "浅睡30分钟" : "永不关机";
     const char *display_labels[]={"系统字体","系统对比度","主页刷新模式","首页强刷","自动休眠锁屏","双击解锁","关机睡眠","前光与振动"};
 #else
     const char *display_labels[]={"系统字体","系统对比度","主页刷新模式","首页强刷","自动休眠锁屏","双击解锁","关机睡眠"};
@@ -1711,7 +1728,7 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
     const char *display_values[]={font_name,contrast,
         app_settings_main_refresh_mode()==APP_MAIN_REFRESH_FAST?"快刷":app_settings_main_refresh_mode()==APP_MAIN_REFRESH_WATER?"水波纹":"普通",
 #if KIIKO_BOARD_METALIO47
-        app_settings_home_full_refresh()?"开启":"关闭",idle,"",app_settings_staged_shutdown()?"浅睡后关机":"彻底断电","亮度与色温"};
+        app_settings_home_full_refresh()?"开启":"关闭",idle,"",smode_str,"亮度与色温"};
     const int display_icons[]={2,7,15,11,14,SETTINGS_UNLOCK_ICON,9,7};
 #else
         app_settings_home_full_refresh()?"开启":"关闭",idle,"",app_settings_staged_shutdown()?"先浅后深":"彻底断电"};
@@ -2581,9 +2598,13 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
 #if KIIKO_BOARD_METALIO47
     if (s_page == SETTINGS_POWER_SLEEP) {
-        for (int i = 0; i < 2; ++i) {
-            if (ui_rect_hit((EpdRect){36, 300 + i * 154, 612, 132}, ev->x0, ev->y0)) {
-                app_settings_set_staged_shutdown(i == 0);
+        const uint8_t modes[] = {
+            APP_SHUTDOWN_LIGHT_10M, APP_SHUTDOWN_LIGHT_30M,
+            APP_SHUTDOWN_NEVER, APP_SHUTDOWN_IMMEDIATE
+        };
+        for (int i = 0; i < 4; ++i) {
+            if (ui_rect_hit((EpdRect){36, 286 + i * 116, 612, 102}, ev->x0, ev->y0)) {
+                app_settings_set_shutdown_mode(modes[i]);
                 return APP_REDRAW_PAGE;
             }
         }

@@ -96,6 +96,8 @@ kiiko_board_sources(kiiko_selected_sources "${CMAKE_CURRENT_LIST_DIR}" "app_main
         "apps/file_tree.c"
         "apps/app_device_settings.c"
         "apps/app_image.c"
+        "apps/app_anki.c"
+        "anki/anki_srs.c"
         "apps/app_transfer.c"
         "apps/usb_storage.c"
         "book/book_store.c"
@@ -135,7 +137,7 @@ idf_component_register(
     LDFRAGMENTS "metalio_crash.lf"
     SRCS ${kiiko_selected_sources}
     REQUIRES ${main_requires}
-    INCLUDE_DIRS "." "app" "apps" "font" "ui" "factory" "book"
+    INCLUDE_DIRS "." "app" "apps" "anki" "font" "ui" "factory" "book"
     EMBED_FILES
         "assets/lock_4bpp.bin"
         "assets/builtin.ttf"
@@ -276,6 +278,8 @@ kiiko_board_sources(kiiko_selected_sources "${CMAKE_CURRENT_LIST_DIR}" "app_main
         "apps/file_tree.c"
         "apps/app_device_settings.c"
         "apps/app_image.c"
+        "apps/app_anki.c"
+        "anki/anki_srs.c"
         "apps/app_transfer.c"
         "apps/usb_storage.c"
         "book/book_store.c"
@@ -307,7 +311,7 @@ kiiko_board_sources(kiiko_selected_sources "${CMAKE_CURRENT_LIST_DIR}" "app_main
 idf_component_register(
     SRCS ${kiiko_selected_sources}
     REQUIRES ${main_requires}
-    INCLUDE_DIRS "." "app" "apps" "font" "ui" "factory" "book"
+    INCLUDE_DIRS "." "app" "apps" "anki" "font" "ui" "factory" "book"
     EMBED_FILES
         "assets/loading_4bpp.bin"
         "assets/builtin.ttf"

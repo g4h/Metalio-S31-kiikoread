@@ -4,6 +4,21 @@ Publicly available kiikoread firmware sources adapted for **Metalio E-INK4 Plus 
 
 [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Web installer](https://kiikoread.com/?device=metalio#flash-action) · [Pico project](https://github.com/wegooo-cell/read-pico-reader)
 
+## Fork Enhancements (v0.3.3-rc107-anki10)
+
+Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
+
+- **Offline Anki Flashcards (`app_anki`)**:
+  - Home dashboard entry card and deck selector scanning `/sdcard/anki` & `/sdcard` with quick-resume and per-deck learned/due counters.
+  - **FSRS-4.5** (default, configurable `85% / 90% / 95%` target retention) and classic **SM-2** schedulers, plus minute-level learning steps (`1m/10m`, `1/5/15m`, `5/20m`, instant) with a 20-minute Learn Ahead window.
+  - Enlarged meaning/example typography with automatic multi-page pagination (swipe, tap, or key paging) and a large 4-cell Anki rating bar with interval previews.
+  - Offline 16 kHz IMA-ADPCM word audio playback via S31 UART1 + I2S0 + NS4150B PA, with side volume-key control and per-deck mute toggle.
+  - Undo stack, learning statistics view (today's progress, mastery breakdown, 7-day forecast), and configurable bottom capacitive key modes (`Home/Paging` default vs `Answer/Rate`).
+  - PC converter [tools/apkg_to_kiiko.py](tools/apkg_to_kiiko.py) converts `.apkg` decks + audio into `.kanki` files for TF card `/anki/` (do not redistribute copyrighted `.apkg`/`.kanki` decks).
+- **Touch & Power Improvements**:
+  - FT6336U 20ms idle fallback polling, lift-only tap capture, widened bottom clamp, and full-width reader tap area.
+  - Four shutdown choices in Device Settings: immediate power-off, light sleep 10m -> power-off, light sleep 30m -> power-off, or never power-off.
+
 ## Current official release: rc104
 
 - [Web installer and version selection](https://kiikoread.com/?device=metalio&version=rc104#flash-action)

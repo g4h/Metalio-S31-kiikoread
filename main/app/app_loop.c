@@ -673,6 +673,8 @@ static app_redraw_t volume_key_action(app_ctx_t *ctx,const app_desc_t *current,i
     if(main_page_ready(ctx,current))return main_key_action(ctx,current,key,false);
     app_redraw_t redraw = APP_REDRAW_NONE;
     if(current==&app_book && app_book_volume_key(ctx,volume<0?-1:1,&redraw))return redraw;
+    extern const app_desc_t app_anki;
+    if(current==&app_anki && app_anki_volume_key(ctx,volume<0?-1:1,&redraw))return redraw;
     return current->owns_keys && current->on_key?current->on_key(ctx,key):APP_REDRAW_NONE;
 }
 #endif
