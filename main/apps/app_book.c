@@ -635,6 +635,11 @@ static EpdRect body_rect_for_tracking(int tracking_index) {
 static EpdRect body_rect(void) {
     return body_rect_for_tracking(app_settings_book_tracking());
 }
+static EpdRect reader_tap_area(void) {
+    EpdRect area = reader_area();
+    if (s_reader_fullscreen) area.height = UI_LOCK_HEIGHT - area.y;
+    return area;
+}
 static int reader_margin_width(int margin, int px, int tracking_px) {
     (void)px; (void)tracking_px;
     return UI_LOCK_WIDTH - 2 * margin;
@@ -7139,7 +7144,7 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
         return APP_REDRAW_NONE;
     }
     if (s_view == READING) {
-        if (s_toolbar && !(s_reader_panel == READER_PANEL_TOOLS && y < 1096 && ui_rect_hit(body_rect(), x, y)))
+        if (s_toolbar && !(s_reader_panel == READER_PANEL_TOOLS && y < 1096 && ui_rect_hit(reader_tap_area(), x, y)))
             return reader_panel_action(ctx, x, y);
         if (!s_reader_fullscreen && ui_rect_hit((EpdRect){32, 75, 64, 64}, x, y))
             return reader_return(ctx);
@@ -7159,10 +7164,9 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
             s_mode = MODE_GL16;
             return APP_REDRAW_AREA;
         }
-        // 通栏插图铺满整屏，点在图两侧的边条上同样要翻页；文字页仍按正文栏判定。
-        // A full-bleed illustration spans the panel, so taps on its side strips must turn pages
-        // too; text pages keep the body column.
-        EpdRect tap_area = body_rect();
+        // 通栏插图铺满整屏，点在图两侧的边条上同样要翻页；文字页也覆盖到左右/上下边缘，避免页边距处点按无反应。
+        // A full-bleed illustration spans the panel, and text pages include margins via reader_tap_area().
+        EpdRect tap_area = reader_tap_area();
         if (reader_image_slots(s_page)) tap_area = ui_rect_union(tap_area, book_layout_image_rect());
         if (!ui_rect_hit(tap_area, x, y)) return APP_REDRAW_NONE;
         // 整页插图任意位置双击都算双击（用于定点缩放），单击延后到双击窗口后再翻页；
@@ -7813,7 +7817,12 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
         (ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D)) {
         return reader_background_step(ev->type == UI_GESTURE_SWIPE_U ? 1 : -1);
     }
-    if (ev->type == UI_GESTURE_CANCEL || ev->type == UI_GESTURE_LONG_PRESS ||
+    const bool reader_short_drag_tap =
+        s_view == READING && !s_clear_confirm && !s_scan_pending &&
+        ev->type == UI_GESTURE_CANCEL && !ctx->consumed && ctx->released &&
+        (!ctx->touch || ctx->touch->count <= 1) && ev->hold_ms < UI_LONG_PRESS_MS;
+    if ((!reader_short_drag_tap && ev->type == UI_GESTURE_CANCEL) ||
+        ev->type == UI_GESTURE_LONG_PRESS ||
         ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R ||
         ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D ||
         (ev->type == UI_GESTURE_PRESS && !reader_zoom_mode() &&
@@ -7990,9 +7999,12 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
         if (start < 0 && end < 0 && s_view == READING && !s_clear_confirm)
             return action_at(ctx, ev->x0, ev->y0);
     }
+    if (reader_short_drag_tap && start < 0 && end < 0 &&
+        (!s_toolbar || (s_reader_panel == READER_PANEL_TOOLS && ev->y0 < 1096)))
+        return action_at(ctx, ev->x0, ev->y0);
     if (!s_clear_confirm && !s_scan_pending) {
         if (s_view == READING && (!s_toolbar || (s_reader_panel == READER_PANEL_TOOLS && ev->y0 < 1096)) &&
-            ui_rect_hit(body_rect(), ev->x0, ev->y0)) {
+            ui_rect_hit(reader_tap_area(), ev->x0, ev->y0)) {
             int direction = reader_swipe_direction(ev->type, app_settings_reader_vertical_turn());
             if (direction) { ctx->user_activity = true; return turn_page(ctx, direction); }
         } else if (s_view == SHELF && (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R)) {

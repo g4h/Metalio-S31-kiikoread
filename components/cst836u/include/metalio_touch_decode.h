@@ -6,3 +6,4 @@
 #include <stdint.h>
 typedef struct { uint16_t x,y; uint8_t id,event; } metalio_touch_point_t;
 bool metalio_touch_decode(const uint8_t *raw,size_t size,metalio_touch_point_t points[2],unsigned *count);
+bool metalio_touch_decode_lift(const uint8_t *raw,size_t size,metalio_touch_point_t points[2],unsigned *count);

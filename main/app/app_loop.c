@@ -1009,6 +1009,7 @@ void app_loop_run(const app_loop_config_t* config) {
     };
 
     bool was_touched = false;
+    unsigned touch_err_streak = 0;
     quick_reset();
     bool menu_open = false;
     ui_gesture_t gesture = {0};
@@ -1070,9 +1071,19 @@ void app_loop_run(const app_loop_config_t* config) {
         }
         cst836u_touch_t touch = { 0 };
         esp_err_t err = cst836u_read(config->tp, &touch);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "CST836U read failed: %s", esp_err_to_name(err));
-            memset(&touch, 0, sizeof(touch));
+        if (err == ESP_OK) {
+            touch_err_streak = 0;
+        } else {
+            ++touch_err_streak;
+            if (touch_err_streak < 10) {
+                // 共享 I2C 偶发超时时保持上一帧触摸状态，避免直接 cancel_gesture 吞掉点击/翻页。
+                // Hold the last touch state on brief shared-I2C glitches instead of canceling the gesture.
+                touch = latest;
+                err = ESP_OK;
+            } else {
+                ESP_LOGE(TAG, "CST836U read failed: %s", esp_err_to_name(err));
+                memset(&touch, 0, sizeof(touch));
+            }
         }
 
         if(err!=ESP_OK||!touch.touched)s_nav_contact_down=s_nav_polled=false;

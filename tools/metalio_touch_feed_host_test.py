@@ -91,14 +91,17 @@ int main(void){
  fail_mutex=true;assert(cst836u_init(NULL,&cfg,&h)==ESP_ERR_NO_MEM&&!mutexes);fail_mutex=false;
  fail_task=true;assert(cst836u_init(NULL,&cfg,&h)==ESP_ERR_NO_MEM&&!mutexes&&!handler);fail_task=false;
  assert(cst836u_init(NULL,&cfg,&h)==0&&handler&&h->irq_ready);
- once(h);assert(reads==1&&wait_ticks==portMAX_DELAY); // Idle: no 100Hz shared-bus polling.
+ once(h);assert(reads==1&&wait_ticks==20); // Idle: 20ms fallback prevents missed-IRQ stalls.
  handler(handler_arg);assert(notifications==1);
  contact(1,0);level=0;once(h);assert(wait_ticks==10);
  assert(cst836u_read(h,&out)==0&&out.touched&&out.x==341&&out.y==608);
  contact(1,2);raw[4]=90;once(h);assert(cst836u_read(h,&out)==0&&out.x==346);
- contact(0,0);level=1;once(h);assert(wait_ticks==portMAX_DELAY&&cst836u_read(h,&out)==0&&!out.touched);
+ contact(0,0);level=1;once(h);assert(wait_ticks==20&&cst836u_read(h,&out)==0&&!out.touched);
  contact(1,0);once(h);contact(0,0);once(h);
  assert(cst836u_read(h,&out)==0&&out.touched);assert(cst836u_read(h,&out)==0&&!out.touched); // Missed short tap replay.
+ contact(1,1);once(h);
+ assert(cst836u_read(h,&out)==0&&out.touched&&out.x==341&&out.y==608);
+ assert(cst836u_read(h,&out)==0&&!out.touched); // Missed down, lift-only tap replay.
  read_error=7;once(h);assert(wait_ticks==10&&cst836u_read(h,&out)==7);read_error=0;
  contact(0,0);level=0;once(h);assert(wait_ticks==10);level=1;
  assert(cst836u_set_mode(h,CST836U_MODE_DEEPSLEEP)==0);int before=reads;

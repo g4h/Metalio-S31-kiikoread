@@ -23,6 +23,14 @@ static void touch_isr(void *arg) {
     if (h->task) vTaskNotifyGiveFromISR(h->task,&higher);
     if (higher) portYIELD_FROM_ISR();
 }
+static void fill_touch_points(cst836u_touch_t *out,const metalio_touch_point_t *points,unsigned count) {
+    for (unsigned i=0;i<count;i++) {
+        out->points[out->count++]=(cst836u_point_t){.active=true,.id=points[i].id,
+            .event=points[i].event,.x=points[i].x,.y=points[i].y};
+    }
+    out->touched=out->count>0;
+    if (out->touched) { out->x=out->points[0].x; out->y=out->points[0].y; }
+}
 static esp_err_t sample_ft(cst836u_handle_t h,cst836u_touch_t *t) {
     memset(t,0,sizeof(*t));
     esp_err_t err=metalio_read(0x38,0x00,t->raw,sizeof(t->raw));
@@ -30,18 +38,23 @@ static esp_err_t sample_ft(cst836u_handle_t h,cst836u_touch_t *t) {
     unsigned count=0;
     metalio_touch_point_t points[2];
     if (!metalio_touch_decode(t->raw,sizeof(t->raw),points,&count)) return ESP_ERR_INVALID_RESPONSE;
-    for (unsigned i=0;i<count;i++) {
-        t->points[t->count++]=(cst836u_point_t){.active=true,.id=points[i].id,
-            .event=points[i].event,.x=points[i].x,.y=points[i].y};
-    }
-    t->touched=t->count>0;
-    if (t->touched) { t->x=t->points[0].x; t->y=t->points[0].y; }
+    fill_touch_points(t,points,count);
     (void)h; return ESP_OK;
+}
+static bool extract_lift_tap(const uint8_t *raw, size_t size, cst836u_touch_t *out) {
+    unsigned count=0;
+    metalio_touch_point_t points[2];
+    if (!out || !metalio_touch_decode_lift(raw,size,points,&count) || count==0) return false;
+    memset(out,0,sizeof(*out));
+    fill_touch_points(out,points,count);
+    memcpy(out->raw,raw,size>sizeof(out->raw)?sizeof(out->raw):size);
+    return true;
 }
 static void feed(void *arg) {
     cst836u_handle_t h=arg;
     for (;;) {
-        cst836u_touch_t t={0};
+        cst836u_touch_t t={0}, lift_tap={0};
+        bool captured_lift=false;
         // 模式切换与采样串行，不能在写入深睡后又发出一次I2C读取。
         // Serialize sampling and mode changes: never read I2C after committing touch sleep.
         xSemaphoreTake(h->io_lock,portMAX_DELAY);
@@ -51,6 +64,14 @@ static void feed(void *arg) {
         bool was_down=h->sample.touched;
         if (err==ESP_OK) {
             if (t.touched && !was_down) { h->press=t; h->pending_press=true; }
+            else if (!t.touched && !was_down && !h->pending_press &&
+                     extract_lift_tap(t.raw,sizeof(t.raw),&lift_tap)) {
+                // 极轻触碰若采样时已到 Lift Up (event=1)，按首包短按补录以免漏翻页。
+                // Capture a brief light tap that already reached Lift Up (event=1) before sampling.
+                h->press=lift_tap;
+                h->pending_press=true;
+                captured_lift=true;
+            }
             h->sample=t;
         }
         h->error=err;
@@ -59,12 +80,15 @@ static void feed(void *arg) {
         if (err==ESP_OK && t.touched && !was_down) {
             unsigned rx=((t.raw[3]&15)<<8)|t.raw[4], ry=((t.raw[5]&15)<<8)|t.raw[6];
             ESP_LOGI("metalio_touch","press raw=(%u,%u) screen=(%u,%u)",rx,ry,t.x,t.y);
+        } else if (captured_lift) {
+            unsigned rx=((lift_tap.raw[3]&15)<<8)|lift_tap.raw[4], ry=((lift_tap.raw[5]&15)<<8)|lift_tap.raw[6];
+            ESP_LOGI("metalio_touch","lift-tap raw=(%u,%u) screen=(%u,%u)",rx,ry,lift_tap.x,lift_tap.y);
         }
-        // 原厂irq+feed：空闲等GPIO5下降沿，按住/INT低/读取失败才10ms续采。
-        // Vendor irq+feed: wait for GPIO5 while idle; poll at 10ms for contact, low IRQ or read retry.
+        // 原厂irq+feed：空闲20ms兜底防漏边沿，按住/INT低/读取失败10ms续采；深睡才无限等待。
+        // Vendor irq+feed: 20ms idle fallback so missed edges cannot stall input; 10ms on contact/low-IRQ/error; infinite only in deep sleep.
         bool retry=normal && (t.touched || err!=ESP_OK || !h->irq_ready ||
                     gpio_get_level(h->cfg.int_gpio)==0);
-        ulTaskNotifyTake(pdTRUE,retry?pdMS_TO_TICKS(10):portMAX_DELAY);
+        ulTaskNotifyTake(pdTRUE,!normal ? portMAX_DELAY : pdMS_TO_TICKS(retry ? 10 : 20));
     }
 }
 esp_err_t cst836u_init(i2c_master_bus_handle_t bus,const cst836u_config_t *cfg,cst836u_handle_t *out) {
