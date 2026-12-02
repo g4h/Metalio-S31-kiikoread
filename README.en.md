@@ -2,7 +2,7 @@
 
 Publicly available kiikoread firmware sources adapted for **Metalio E-INK4 Plus / ESP32-S31**, specifically **V1.5, 34-pin E0470A14-AF** hardware. This is an independent adaptation, not an official Metalio release.
 
-[简体中文](README.md) · [Web installer](https://kiikoread.com/?device=metalio#flash-action) · [Pico project](https://github.com/wegooo-cell/read-pico-reader)
+[简体中文](README.md) · [Web installer](https://kiikoread.com/?device=metalio#flash-action)
 
 ## Fork Enhancements (v0.3.3-rc107-anki16)
 

@@ -2,7 +2,7 @@
 
 为 **Metalio E-INK4 Plus / 无名4.7** 专门适配的 kiikoread 阅读固件，源码公开。本仓库面向 **ESP32-S31、V1.5、34Pin E0470A14-AF** 设备，是独立适配项目，并非 Metalio 官方固件。
 
-[English](README.en.md) · [官网刷机](https://kiikoread.com/?device=metalio#flash-action) · [Pico 项目](https://github.com/wegooo-cell/read-pico-reader)
+[English](README.en.md) · [官网刷机](https://kiikoread.com/?device=metalio#flash-action)
 
 ## 当前修改版特性（v0.3.3-rc107-anki16）
 
