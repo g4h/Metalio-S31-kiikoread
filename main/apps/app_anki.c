@@ -571,9 +571,7 @@ static EpdRect deck_item_rect(int row) {
 }
 
 static EpdRect rate_btn_rect(int col) {
-    const int x0 = 12;
-    const int cell_w = (UI_LOCK_WIDTH - 24) / 4;
-    return (EpdRect){x0 + col * cell_w, UI_LOCK_HEIGHT - 236, cell_w, 220};
+    return (EpdRect){18 + col * 165, UI_LOCK_HEIGHT - 230, 153, 214};
 }
 
 static void format_interval_hint(anki_rating_t r, char *out, size_t cap) {
@@ -660,6 +658,15 @@ static void render_deck_list(uint8_t *fb) {
     ui_draw_menu_handle(fb, false);
 }
 
+static int fit_word_px(const char *word, int max_px, int min_px, int max_w) {
+    if (!word || !word[0]) return max_px;
+    int px = max_px;
+    while (px > min_px && ui_text_fixed_width_px(px, word) > max_w) {
+        px -= 4;
+    }
+    return px < min_px ? min_px : px;
+}
+
 static void render_study(uint8_t *fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
@@ -717,9 +724,10 @@ static void render_study(uint8_t *fb) {
     }
 
     if (!s_revealed) {
-        ui_text_fixed_vc(fb, 342, 420, 72, s_card.word, EPD_DRAW_ALIGN_CENTER, false);
+        int word_px = fit_word_px(s_card.word, 104, 52, 620);
+        ui_text_fixed_vc(fb, 342, 410, word_px, s_card.word, EPD_DRAW_ALIGN_CENTER, false);
         if (s_card.phonetic[0]) {
-            ui_text_fixed_vc(fb, 342, 524, 38, s_card.phonetic, EPD_DRAW_ALIGN_CENTER, false);
+            ui_text_fixed_vc(fb, 342, 534, 38, s_card.phonetic, EPD_DRAW_ALIGN_CENTER, false);
         }
         EpdRect btn = show_answer_btn_rect();
         ui_draw_control_frame(fb, btn, 18, UI_GRAY_BLACK);
@@ -753,18 +761,17 @@ static void render_study(uint8_t *fb) {
     }
 
     static const char *const k_labels[4] = {"重来", "困难", "良好", "简单"};
-    const int cell_w = (UI_LOCK_WIDTH - 24) / 4;
-    EpdRect bar = {12, UI_LOCK_HEIGHT - 236, cell_w * 4, 220};
-    ui_draw_control_frame(fb, bar, 16, UI_GRAY_BLACK);
     for (int i = 0; i < 4; ++i) {
         EpdRect c = rate_btn_rect(i);
-        if (i > 0) {
-            epd_fill_rect((EpdRect){c.x, c.y + 14, 2, c.height - 28}, UI_GRAY_BLACK, fb);
-        }
         char iv[16];
         format_interval_hint((anki_rating_t)i, iv, sizeof(iv));
-        ui_text_vc(fb, c.x + c.width / 2, c.y + 62, 30, iv, EPD_DRAW_ALIGN_CENTER, false);
-        ui_text_vc(fb, c.x + c.width / 2, c.y + 148, 44, k_labels[i], EPD_DRAW_ALIGN_CENTER, false);
+        ui_text_vc(fb, c.x + c.width / 2, UI_LOCK_HEIGHT - 208, 28, iv,
+                   EPD_DRAW_ALIGN_CENTER, false);
+        EpdRect btn = {c.x, UI_LOCK_HEIGHT - 178, c.width, 156};
+        ui_fill_round_rect(fb, btn, 18, UI_GRAY_WHITE);
+        ui_draw_control_frame(fb, btn, 18, UI_GRAY_BLACK);
+        ui_text_vc(fb, btn.x + btn.width / 2, btn.y + btn.height / 2, 40,
+                   k_labels[i], EPD_DRAW_ALIGN_CENTER, false);
     }
 }
 

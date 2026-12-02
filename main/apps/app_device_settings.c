@@ -198,8 +198,8 @@ static app_redraw_t pin_setup_tick(app_ctx_t *ctx) {
 static int s_style_scroll, s_main_scroll;
 // 新样式使用新编号；旧3/4仍退回亚克力，列表保持5。
 // New style gets a new ID; retired3/4 still fall back to acrylic and list remains5.
-static const uint8_t s_shelf_style_ids[] = {1, 2, 6, 5};
-#define SHELF_STYLE_CHOICES 4
+static const uint8_t s_shelf_style_ids[] = {1, 2, 6, 5, 7};
+#define SHELF_STYLE_CHOICES 5
 static bool s_collage_prepare_pending;
 static bool s_scroll_drag_consumed, s_scroll_present_pending;
 // 蓝牙翻页器子页：滚动位置、正在学习哪个动作（0 未学，1 上一页，2 下一页）、提示行。
@@ -981,14 +981,22 @@ static void draw_style_thumbnail(uint8_t *fb, int style, int top) {
     for (int i = 0; i < 3; ++i) {
         int x = left + 20 + i * 155;
         EpdRect cover = {x, top, 116, 145};
-        ui_fill_rect_fast(cover, i == 1 ? 0x60 : i == 2 ? 0xa0 : 0x40, fb);
-        ui_draw_round_rect(fb, cover, 1, 0x30);
-        ui_draw_round_rect(fb, (EpdRect){x + 7, top + 7, 102, 130}, 1, i == 1 ? 0xc0 : 0xe0);
-        ui_hairline(fb, top + 47, x + 28, 60, i == 1 ? 0xc0 : 0xe0);
-        ui_hairline(fb, top + 54, x + 39, 38, i == 1 ? 0xc0 : 0xe0);
-        ui_hairline(fb, top + 111, x + 44, 28, i == 1 ? 0xc0 : 0xe0);
+        if (style == 7) {
+            ui_fill_rect_fast(cover, UI_GRAY_WHITE, fb);
+            ui_draw_round_rect(fb, cover, 1, 0x30);
+            ui_fill_rect_fast((EpdRect){x + 18, top + 44, 80, 4}, 0x20, fb);
+            ui_fill_rect_fast((EpdRect){x + 28, top + 58, 60, 4}, 0x20, fb);
+            ui_fill_rect_fast((EpdRect){x + 34, top + 114, 48, 3}, 0x70, fb);
+        } else {
+            ui_fill_rect_fast(cover, i == 1 ? 0x60 : i == 2 ? 0xa0 : 0x40, fb);
+            ui_draw_round_rect(fb, cover, 1, 0x30);
+            ui_draw_round_rect(fb, (EpdRect){x + 7, top + 7, 102, 130}, 1, i == 1 ? 0xc0 : 0xe0);
+            ui_hairline(fb, top + 47, x + 28, 60, i == 1 ? 0xc0 : 0xe0);
+            ui_hairline(fb, top + 54, x + 39, 38, i == 1 ? 0xc0 : 0xe0);
+            ui_hairline(fb, top + 111, x + 44, 28, i == 1 ? 0xc0 : 0xe0);
+        }
     }
-    if (style == 1) {
+    if (style == 1 || style == 7) {
         ui_fill_rect_fast((EpdRect){left, top + 143, 486, 16}, 0x30, fb);
         ui_hairline(fb, top + 143, left, 486, 0x80);
     } else if (style == 2) {
@@ -1131,8 +1139,8 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
         return;
     }
     if (s_page == SETTINGS_SHELF_STYLE) {
-        static const char *const styles[] = {"深色书轨", "亚克力书架", "液态玻璃书架", "列表书架"};
-        static const char *const descriptions[] = {"每页 9 本", "每页 9 本", "薄玻璃挡条 · 每页 9 本", "作者与进度 · 每页 4 本"};
+        static const char *const styles[] = {"深色书轨", "亚克力书架", "液态玻璃书架", "列表书架", "纯文字书架"};
+        static const char *const descriptions[] = {"每页 9 本", "每页 9 本", "薄玻璃挡条 · 每页 9 本", "作者与进度 · 每页 4 本", "无封面纯文字 · 每页 9 本"};
         for (int i = 0; i < SHELF_STYLE_CHOICES; ++i) {
             int y = 263 + i * 253 - s_style_scroll;
             if (y + 230 < 242 || y >= settings_viewport_end()) continue;
@@ -1783,7 +1791,8 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
         font_name,
         app_settings_main_refresh_mode() == APP_MAIN_REFRESH_FAST ? "快刷"
             : app_settings_main_refresh_mode() == APP_MAIN_REFRESH_WATER ? "水波纹" : "普通",
-        app_settings_shelf_style() == 5 ? "列表书架"
+        app_settings_shelf_style() == 7 ? "纯文字书架"
+            : app_settings_shelf_style() == 5 ? "列表书架"
             : app_settings_shelf_style() == 6 ? "液态玻璃书架"
             : app_settings_shelf_style() == 1 ? "深色书轨" : "亚克力书架",
         app_settings_lock_style() == 3 ? "透明书封"
