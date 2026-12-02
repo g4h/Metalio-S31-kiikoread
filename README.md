@@ -1,111 +1,123 @@
 # kiikoread · Metalio S31
 
-Publicly available kiikoread firmware sources adapted for **Metalio E-INK4 Plus / ESP32-S31**, specifically **V1.5, 34-pin E0470A14-AF** hardware. This is an independent adaptation, not an official Metalio release.
+为 **Metalio E-INK4 Plus / 无名4.7** 专门适配的 kiikoread 阅读固件，源码公开。本仓库面向 **ESP32-S31、V1.5、34Pin E0470A14-AF** 设备，是独立适配项目，并非 Metalio 官方固件。
 
-[简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Web installer](https://kiikoread.com/?device=metalio#flash-action) · [Pico project](https://github.com/wegooo-cell/read-pico-reader)
+[English](README.en.md) · [官网刷机](https://kiikoread.com/?device=metalio#flash-action) · [Pico 项目](https://github.com/wegooo-cell/read-pico-reader)
 
-## Fork Enhancements (v0.3.3-rc107-anki13)
+## 当前修改版特性（v0.3.3-rc107-anki14）
 
-Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
+基于上游 `wegooo-cell/Metalio-S31-kiikoread` 定制增强，新增离线 Anki 背单词与多项阅读体验改进：
 
-- **Offline Anki Flashcards (`app_anki`)**:
-  - Home dashboard entry card and deck selector scanning `/sdcard/anki` & `/sdcard` with quick-resume and per-deck learned/due counters.
-  - **FSRS-4.5** (default, configurable `85% / 90% / 95%` target retention) and classic **SM-2** schedulers, plus minute-level learning steps (`2m/15m`, `2m/8m/20m`, `5m/30m`, instant) with a 20-minute Learn Ahead window.
-  - Enlarged meaning/example typography with `4096`-byte meaning and `1024`-byte example support and automatic multi-page pagination (`52px` core meaning, `42px` dictionary/examples; swipe, tap, or key paging), an enlarged `72px` top-left back icon, and a large 4-cell Anki rating bar with interval previews.
-  - Offline 16 kHz IMA-ADPCM word audio playback via S31 UART1 + I2S0 + NS4150B PA, with side volume-key control, top-right volume button tap cycling in `20%` steps (`0%→20%→...→100%→0%`), and per-deck mute toggle.
-  - Undo stack, learning statistics view (today's progress, mastery breakdown, 7-day forecast), and configurable bottom capacitive key modes (`Home/Paging` default vs `Answer + Again/Good/Easy` where Left=Again, Mid=Good, Right=Easy).
-  - PC converter [tools/apkg_to_kiiko.py](tools/apkg_to_kiiko.py) converts `.apkg` decks + audio into `.kanki` files for TF card `/anki/` (see guide below; do not redistribute copyrighted `.apkg`/`.kanki` decks).
-- **Reader Interaction, Touch & Power Improvements**:
-  - 0ms center single-tap fullscreen toggle on text pages (keeping double-tap zoom on image pages), vertical swipe page turning in all tap modes, compact `%u/%u · %u%%` reader footer, and reading-line format restore.
-  - FT6336U 20ms idle fallback polling, lift-only tap capture, widened bottom clamp, and full-width reader tap area.
-  - Four shutdown choices in Device Settings: immediate power-off, light sleep 10m -> power-off, light sleep 30m -> power-off, or never power-off.
+- **离线 Anki 背单词（`app_anki`）**：
+  - **首页直达与多词库选择**：首页左下角新增背单词入口，词库页支持自动扫描 `/sdcard/anki` 与 `/sdcard`、快捷继续上次词库，并显示每个词库的 `总词数 / 已学 / 待复`。
+  - **FSRS-4.5 与 SM-2 双记忆算法**：默认启用 FSRS-4.5（支持设定目标留存率 `85% / 90% / 95%`），也可在牌组设置中切回经典 SM-2；内置分钟级学习步骤（默认 `2分 / 15分`，支持 `2分 / 8分 / 20分`、`5分 / 30分`、`立即复习`）及 20 分钟提前学习（Learn Ahead）。
+  - **大字号与多页翻页**：释义与例句大幅加粗放大，单卡支持最多 `4096` 字节释义与 `1024` 字节例句并自动分页（核心中文释义 `52px`，扩展词典与例句 `42px`），可通过滑屏、左右点按、侧边翻页键及底部电容键翻页；左上角返回图标放大至 `72px`，底部四格 Anki 评分按钮加大并带间隔时间提示。
+  - **S31 离线单词发音**：通过 ESP32-S31 UART1 + I2S0 + NS4150B 功放解码播放词库内置 16 kHz IMA-ADPCM 语音，支持自动朗读、侧边音量键调节（`0~100%`）、点击右上角音量按钮按 `20%` 步进切换（`0%→20%→40%→60%→80%→100%→0%`）与设置内一键静音。
+  - **撤销、设置与学习统计**：顶部工具栏支持多步撤销（Undo）、查看今日学习与掌握分布/7日复习预测统计页，以及自定义底部三颗电容键模式（默认 `返回/翻页`，可切换为 `显示答案 + 重来/良好/简单`，对应左键=重来 Again、中键=良好 Good、右键=简单 Easy）。
+  - **词库转换工具**：使用 [tools/apkg_to_kiiko.py](tools/apkg_to_kiiko.py) 将 `.apkg` 转为 `.kanki` 后放入 TF 卡 `/anki/` 目录即可离线学习（详情见下方词库制作说明；请勿上传受版权保护的第三方词库）。
+- **阅读交互与触控/电源改进**：
+  - 正文页中间单击 0ms 瞬时进退全屏（含图片页保留双击缩放）、所有点击模式下均支持上下滑翻页、精简阅读底栏（`%u/%u · %u%%`）及行距/格式记忆恢复。
+  - 修复 FT6336U 间歇性断触与边缘点按无响应（20ms 空闲补偿轮询 + 纯抬起短按兜底 + 放宽底部边缘坐标与全屏点击区）。
+  - 系统设置中关机睡眠扩展为 4 档：`立即断电`、`浅睡 10 分钟关机`、`浅睡 30 分钟关机`、`永不关机`。
+  - **精简系统设置主页**：主页面精简为 10 行高频设置，其余 12 项低频与维护功能收进「高级与维护」二级页。
 
-### TF Card Update Guide (Recommended)
+### TF 卡卡刷升级步骤（推荐）
 
-> **Prerequisite**: Your device must already have a compatible **kiikoread Metalio S31 base** installed. If you are still on stock vendor firmware, install kiikoread first via the [official web installer](https://kiikoread.com/?device=metalio#flash-action) or a full 4-file serial flash — **never flash a single application `.bin` to `0x0`**.
+> **前提条件**：设备当前已经刷好兼容的 **kiikoread Metalio S31 底包**。如果你目前还是 Metalio 官方原厂固件，请先通过 [kiikoread 官网](https://kiikoread.com/?device=metalio#flash-action) 或四件套完整线刷一次进入 kiikoread 系统，**切勿直接把单个应用 `.bin` 写入 `0x0`**。
 
-1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-0.3.3-rc107-anki13.bin` to `Metalio-S31-update.bin`).
-2. **Copy to TF card root**: Place `Metalio-S31-update.bin` in the root directory of your TF card (`/sdcard/Metalio-S31-update.bin`, not inside a subfolder).
-3. **Insert TF card**: Ensure sufficient battery (> 30% recommended) and insert the TF card into the device.
-4. **Open System Update**: On the device, go to **Settings → System Update → TF Card Update** (tap **Re-check TF card** if not detected immediately).
-5. **Confirm install**: Once the target version (e.g. `0.3.3-rc107-anki13`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
-6. **Wait for reboot**: Flashing takes a short while — **do not power off or remove the TF card** during flashing. The device reboots automatically into the updated OTA slot while preserving books, fonts, Anki progress (`.kprog`), and settings.
+1. **下载升级包**：从本仓库 [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) 下载 `Metalio-S31-update.bin`（若下载的是 `kiikoread-metalio47-0.3.3-rc107-anki14.bin`，请将其重命名为 `Metalio-S31-update.bin`）。
+2. **拷贝到 TF 卡根目录**：将 `Metalio-S31-update.bin` 直接放在 TF 卡根目录（路径为 `/sdcard/Metalio-S31-update.bin`，不要放进子文件夹）。
+3. **插入设备**：确保电量充足（建议 > 30%），将 TF 卡插回设备。
+4. **进入系统升级**：在设备桌面打开 **设置 → 系统升级 → TF 卡升级**（如未立即识别到版本，点击 **重新检查 TF 卡**）。
+5. **确认写入**：看到识别出的目标版本号（如 `0.3.3-rc107-anki14`）后，点击 **安装 TF 卡升级包**，再点击 **确认 TF 卡升级**。
+6. **等待自动重启**：刷写约需数十秒，期间**请勿断电或拔卡**，写入校验完成后会自动重启进入新系统。卡刷不会清除书籍、字体、背单词进度（`.kprog`）和现有设置。
 
-### Creating & Installing Anki Decks (.kanki)
+### 如何自己制作 Anki 词库（.kanki）与存放位置
 
-1. **Prepare an `.apkg` deck**: In Anki Desktop, select your deck and choose **File → Export**, format **Anki Deck Package (`.apkg`)**; check **Include media** if you want offline word pronunciation audio.
-2. **Install Python dependencies on PC** (Python 3.10+):
+1. **准备 `.apkg` 词库**：在电脑端 Anki（Anki Desktop）中选择需要导出的牌组，点击 **文件 → 导出**，导出格式选择 **Anki 牌组包（`.apkg`）**；如果需要离线单词发音，请勾选 **包含媒体（Include media）**。
+2. **安装电脑端转换依赖**（Python 3.10+）：
    ```bash
    pip install av numpy
    ```
-3. **Convert `.apkg` to `.kanki`**:
+3. **运行转换脚本生成 `.kanki`**：
    ```bash
-   python tools/apkg_to_kiiko.py input.apkg output.kanki
+   python tools/apkg_to_kiiko.py 你的词库.apkg 输出词库.kanki
 
-   # Optional flags:
-   # --name "Display Name"   Override deck title on device (<= 31 UTF-8 bytes)
-   # --limit 100             Convert only the first N notes for quick testing
-   python tools/apkg_to_kiiko.py input.apkg coca20000.kanki --name "COCA 20000"
+   # 可选参数：
+   # --name "自定义显示名"   指定设备上显示的牌组名（UTF-8 最多 31 字节，默认取牌组名或文件名）
+   # --limit 100            仅转换前 N 条卡片（适合先小规模测试）
+   python tools/apkg_to_kiiko.py 你的词库.apkg coca20000.kanki --name "COCA 20000"
    ```
-   The converter strips HTML tags, extracts word/phonetic/meaning/example fields, and transcodes embedded MP3/OGG/WAV clips into 16 kHz mono IMA-ADPCM audio inside a single `.kanki` file.
-4. **Where to place `.kanki` on the TF card**:
-   - **Recommended path**: Create an `anki` folder in the TF card root and copy `.kanki` files into **`/anki/`** (device path `/sdcard/anki/xxx.kanki`, e.g. `E:\anki\coca20000.kanki`).
-   - **Other auto-scanned paths**: `/Anki/` and the TF card root `/` are also scanned automatically; tap **Refresh** on the Anki deck list after adding new files.
-   - **Sidecar files**: `<deck>.kanki.kprog` (learning progress), `<deck>.kanki.kcfg` (deck settings), and `/sdcard/anki/.last_deck` (last opened deck) are created automatically beside your deck — keep `.kprog` and `.kcfg` when backing up or migrating TF cards.
-5. **Open on device**: Go to **Home → Anki** and select your deck, or tap any `.kanki` file directly inside **File Manager**.
-6. **Copyright notice**: Only convert decks for personal study; do not redistribute copyrighted `.apkg` or `.kanki` files in public repositories.
+   脚本会自动清理卡片 HTML 标签、提取单词/音标/释义/例句，并将内嵌 MP3/OGG/WAV 音频转码为 16 kHz 单声道 IMA-ADPCM 打包进单个 `.kanki` 文件。
+4. **词库放到 TF 卡的哪里**：
+   - **推荐路径**：在 TF 卡根目录新建 `anki` 文件夹，将生成的 `.kanki` 文件放入 **`TF卡:\anki\`**（设备内路径 `/sdcard/anki/xxx.kanki`，例如 `E:\anki\coca20000.kanki`）。
+   - **其他自动扫描路径**：也支持 `/Anki/` 目录或直接放在 TF 卡根目录 `/`；若新拷贝了词库，在背单词词库页点右上角 **刷新** 即可重新扫描。
+   - **伴生数据文件说明**：学习后会在 `.kanki` 同目录自动生成 `<词库名>.kanki.kprog`（学习进度）与 `<词库名>.kanki.kcfg`（牌组设置），以及 `/sdcard/anki/.last_deck`（上次词库记忆）。更换 TF 卡或备份进度时请一并保留 `.kprog` 和 `.kcfg`。
+5. **在设备上打开学习**：点击 **首页 → 背单词** 选择词库即可开始，也可以在 **文件管理** 中直接点击任意 `.kanki` 文件打开。
+6. **版权提示**：请仅转换个人学习用词库，切勿将受版权保护的 `.apkg` / `.kanki` 词库上传至公开仓库。
 
-### Acknowledgments
+### 致谢
 
-Special thanks to the original authors and upstream projects that made this possible:
-- **[wegooo-cell](https://github.com/wegooo-cell)**, original author of [Metalio-S31-kiikoread](https://github.com/wegooo-cell/Metalio-S31-kiikoread) and [read-pico-reader](https://github.com/wegooo-cell/read-pico-reader), for the kiikoread reader architecture and E-Ink waveform engineering.
-- **[CloudZao/Metalio-E-INK4-Plus](https://github.com/CloudZao/Metalio-E-INK4-Plus)** for the official Metalio S31 hardware, audio, and sleep reference implementation.
-- **FSRS (open-spaced-repetition)** for the open-source spaced repetition scheduling research.
+衷心感谢以下开源作者与项目提供的坚实基础：
+- 感谢 **kiikoread 原作者 [wegooo-cell](https://github.com/wegooo-cell)** 开源的 [Metalio-S31-kiikoread](https://github.com/wegooo-cell/Metalio-S31-kiikoread) 与 [read-pico-reader](https://github.com/wegooo-cell/read-pico-reader) 优秀阅读固件框架与墨水屏波形优化。
+- 感谢 **[CloudZao/Metalio-E-INK4-Plus](https://github.com/CloudZao/Metalio-E-INK4-Plus)** 提供的 Metalio S31 官方硬件与音频/睡眠底层参考实现。
+- 感谢 **FSRS（open-spaced-repetition）** 开源记忆调度算法研究与社区支持。
 
-## Current official release: rc104
+## 当前正式版：rc104
 
-- [Web installer and version selection](https://kiikoread.com/?device=metalio&version=rc104#flash-action)
-- [rc104 application, TF/USB packages and SHA-256](https://github.com/wegooo-cell/read-pico-reader/releases/tag/metalio-s31-v0.3.3-rc104)
-- [Changelog](docs/CHANGELOG.md) · [Board and build documentation](docs/BOARDS.md)
+- [官网在线刷机与版本选择](https://kiikoread.com/?device=metalio&version=rc104#flash-action)
+- [rc104 固件、TF/USB 包和 SHA-256](https://github.com/wegooo-cell/read-pico-reader/releases/tag/metalio-s31-v0.3.3-rc104)
+- [版本日志](docs/CHANGELOG.md) · [板型与构建说明](docs/BOARDS.md)
 
-Official binaries remain archived in the shared release repository; this repository maintains Metalio S31 sources. Older test Releases here are previews. Metalio and Pico use separate chip targets, power drivers, waveforms and partitions; their images are not interchangeable.
+正式二进制继续在统一发布仓库归档，本仓库维护 Metalio S31 源码；本仓库历史 Release 中带 test 的版本为早期预览版。Metalio 与 Pico 的芯片、供电、波形和分区分别适配，固件不能跨机型刷写。
 
-### TXT navigation
+### TXT自动目录
 
-TXT recognizes numbered Chinese/English headings (including canonical Roman Chapter/Part numbers), Markdown headings at levels1–3, conventional prologues/extras/appendices, consistent long separators, and conservatively sequenced numeric headings. Heading boundaries reject obvious prose/invalid numeral tokens. A bounded leading Contents/目录 list is excluded only when the body independently provides at least two headings; ambiguous list-only documents remain usable. Rules were compared with [txtautotoc](https://github.com/cchenhen/txtautotoc); its whole-file Lua parser is not embedded. Long or indented titles do not need to fit the legacy40-byte label. Locations are allocated in1KiB pages with a hard16384-entry/128KiB cap; only eight titles are cached and body text remains segmented. On allocation/candidate exhaustion, retain legacy navigation and its existing file/segment limits. The first open streams the source; subsequent opens validate a checksummed index. Missing/unwritable caches do not prevent indexing.
+TXT会识别中文章节编号、Chapter、序言/番外等标题；有统一长分隔线的文本优先使用该结构，纯数字目录则结合连续编号保守判断。兼容标题前空格和长章名，不把短横线场景分隔或普通括号对白直接当成章节。
 
-Visible TXT navigation targets offsets inside the original reading segments, preserving existing chapter-based progress and bookmark IDs without rewriting books. Rules apply to both boards; encoding backends retain their existing capabilities (UTF8/GBK on both and UTF16 onS31).
+目录只保存紧凑的原文件定位，按需分配1KiB页，最多16384项、128KiB；标题最多缓存8条，正文沿用原有按段读取，不载入整本书。资源不足或候选过多时回退原分段目录，保留原有文件与分段限制。首次需流式扫描原文件，之后校验并复用索引缓存；缓存写入失败仍可阅读。
 
-### English wrapping
+新增目录定位到旧阅读分段内部，不重排已有进度与书签编号，也不改写TXT。规则两机共用，编码支持仍按各板原实现；Pico/S31均支持UTF‑8、GBK，S31继续支持UTF‑16。
 
-Horizontal TXT/EPUB reading uses bounded Liang/TeX en-US pattern hyphenation and per-line cubic word-space badness. Normal body lines stretch or shrink actual spaces, leaving letter spacing unchanged; paragraph endings retain natural width. Pattern cuts preserve at least two original letters before and three after, with a break penalty favoring well-spaced whole words. This is a line-local method, not full paragraph-wide Knuth–Plass. Apostrophes, nonbreaking joins, acronyms and non-ASCII words keep conservative wrapping; unrecognized or over63-byte tokens use safe emergency wrapping. The approximately54KiB read-only pattern table stays in flash, with no SD access or heap allocation for matching. Both boards share the rule and retain original text/progress/bookmark offsets; reflow may change page counts. Vertical typography is unchanged.
+### 英文断行
 
-## Features
+TXT/EPUB横排优先保留完整英文单词，兼容撇号、重音字母和已有连字符。正文完整行的小空隙通过词间空格适度对齐，不拉散单词内部字距，段末行保持自然宽度。整词换行会留下至少行宽20%且三个字高的空白时，六字母以上的纯拉丁词可补显示用连字符；断点前至少三字母、后至少两字母，并至少消除一半留白。超长词和极窄行仍保留安全拆分；这是按宽度处理，并非词典音节断字。Pico/S31两机同步，不改原文、进度或书签的原文字节位置，重新排版后页数可能变化。竖排规则不变。
 
-- Settings → Shelf style adds **Liquid glass bookshelf**: nine opaque covers, thin refractive rails and subtle ledges. Retains existing styles and each board's refresh policy; no extra settling refresh. Style selection persists across restart and settings backup.
-- Home, bookshelf, file manager and settings; EPUB/TXT reading and embedded images.
-- Imported TTF/OTF system and reading fonts, a128-entry catalogue, weight and antialiasing controls.
-- S31 warm/cool frontlight, fine low-brightness adjustment, vibration, AI-key shortcuts and BLE page turners.
-- Wi-Fi, hotspot and USB file transfer, browser flashing and online OTA with GitHub Pages preferred and the website as fallback.
-- Reading tickets, wallpaper, cover collages and transparent-cover locks, PIN verification and reader resume.
-- rc103 provides two shutdown choices: default light sleep followed by deep sleep after ten minutes, or complete power-off. The separate lock-power selector is removed. Overnight battery use and deep-wake behavior still require hardware validation.
+## 功能
 
-## Install and update
+- 设置 → 书架样式新增「液态玻璃书架」：每页九本，不透明封面、薄玻璃挡条和细层板；保留原样式及各机型原刷新策略，不增加补刷，选择随重启和配置备份保存。
+- 首页、书架、文件管理与系统设置；支持 EPUB、TXT 和书内图片。
+- 导入 TTF/OTF 系统及阅读字体，列表最多128款，支持字号、字重和抗锯齿设置。
+- S31 冷暖前光、低亮度调节、按键振动、AI 键快捷菜单及 BLE 翻页器。
+- Wi-Fi、热点和 USB 传书，官网 USB 刷机与联网 OTA；OTA 优先 GitHub Pages，官网备用。
+- 阅读票根、壁纸、书架拼贴和透明书封锁屏，支持密码验证与阅读上下文恢复。
+- rc103 的“关机睡眠”仅提供默认“浅睡10分钟后进入深睡”和“彻底断电”，移除单独锁屏省电设置。具体续航与深睡唤醒效果仍需实机验证。
 
-Open the [official installer](https://kiikoread.com/?device=metalio#flash-action) in desktop Chrome or Edge and select **Metalio EINK 4 Plus**.
+## 安装与升级
 
-**First installation requires restoring the official Metalio firmware and entering BOOT from that firmware.** A compatible existing kiikoread base can update directly. The installer defaults to preserving settings, offers optional data clearing, retains TF files and creates no pre-flash backup.
+使用电脑 Chrome 或 Edge 打开[官网](https://kiikoread.com/?device=metalio#flash-action)，选择 **Metalio EINK 4 Plus**。
 
-Use the Release's `Metalio-S31-update.bin` for a TF update from device settings. An application Bin requires the compatible S31 dual-slot base; never write it directly to `0x0`. Use the website or matching USB package for a complete installation.
+**首次安装必须先恢复 Metalio 官方固件，并从官方固件进入 BOOT。** 已有兼容 kiikoread 基础包可直接更新。网页默认保留机内设置，可选择是否清除数据；TF 卡文件保留，不做刷前备份。
 
-## Build
+TF 升级使用 Release 中的 `Metalio-S31-update.bin`，在设备“系统升级”中选择 TF 卡升级。应用 Bin 只用于兼容的 S31 双槽基础包，不能直接写到 `0x0`；完整初装请用官网或对应 USB 包。
 
-The shared `main/` reader/UI is selected with the hardware backend in `boards/metalio47/`. Use the matching ESP32-S31 SDK, toolchain and locked managed components. See [docs/BOARDS.md](docs/BOARDS.md) for complete commands and the documented waveform/fallback boundaries. The rc104 build configuration is shown in the [Chinese build guide](README.zh-CN.md#构建).
+## 构建
 
-Keep the raw GC48/GL48/DU20 tables and board power sequencing. Validate chip, project, version, partitions and checksums before using an image.
+共享 `main/` 阅读器和 UI，S31 驱动及分区由 `boards/metalio47/` 选择。使用匹配 ESP32-S31 的 SDK、工具链及锁定组件，完整参数见 [docs/BOARDS.md](docs/BOARDS.md)。当前 rc104 的配置示例：
 
-## License and contributions
+```sh
+python3 tools/build_firmware.py --board metalio47 \
+  --idf-metalio47 /path/to/metalio-esp-idf \
+  --python /path/to/python --tools /path/to/espressif-tools \
+  --managed-metalio47 /path/to/locked-managed-components \
+  --output build/metalio47 \
+  --s31-pie --s31-text-ripple --s31-reader-panel37 --s31-fast-reader-panels --s31-shelf37
+```
 
-[LICENSE](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md) and per-file identifiers retain the same scope as the Pico project: existing Apache-2.0 and third-party rights remain; explicitly marked new original material follows the Personal Study License, with commercial use requiring the relevant rights holder's permission.
+保留原厂 GC48 / GL48 / DU20 数据和本板供电顺序；构建后核对芯片、项目、版本、分区及校验值。各模式的实验短波形、失败回退和验证限制见板型文档。
 
-Use this repository's Issues and Pull Requests for S31 contributions. Include the firmware version, board revision and reproduction steps. Hardware and vendor references: [CloudZao/Metalio-E-INK4-Plus](https://github.com/CloudZao/Metalio-E-INK4-Plus).
+## 许可与贡献
+
+许可按 [LICENSE](LICENSE)、[第三方声明](THIRD_PARTY_NOTICES.md)及各文件标识分别适用，与 Pico 的现有许可范围一致：已授予的 Apache-2.0 等权利保留；明确标注个人学习许可的新增原创内容按该许可适用，商用需相应权利人许可。
+
+问题反馈与贡献请使用本仓库的 Issues 和 Pull Requests，并注明 S31 固件版本、板型与复现步骤。参考硬件及原厂实现：[CloudZao/Metalio-E-INK4-Plus](https://github.com/CloudZao/Metalio-E-INK4-Plus)。

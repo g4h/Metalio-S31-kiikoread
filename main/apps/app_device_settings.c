@@ -114,13 +114,15 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_TIME,
 #else
                SETTINGS_POWER_SLEEP, SETTINGS_AUTO_LOCK, SETTINGS_PROFILE, SETTINGS_AVATAR,
 #endif
-               SETTINGS_BLUETOOTH, SETTINGS_BLE_SCAN,
+               SETTINGS_BLUETOOTH, SETTINGS_BLE_SCAN, SETTINGS_ADVANCED,
 #if KIIKO_BOARD_METALIO47
                SETTINGS_LOCK_PIN, SETTINGS_PIN_ENTRY, SETTINGS_TEXT_EDIT, SETTINGS_FRONTLIGHT } settings_page_t;
 #else
                SETTINGS_LOCK_PIN, SETTINGS_PIN_ENTRY, SETTINGS_TEXT_EDIT } settings_page_t;
 #endif
 static settings_page_t s_page;
+static settings_page_t s_sub_return_page = SETTINGS_MAIN;
+static int s_adv_scroll;
 #if KIIKO_BOARD_METALIO47
 static char s_sd_notice[96];
 static EpdRect sd_recovery_button(void) { return (EpdRect){54,850,576,78}; }
@@ -396,22 +398,27 @@ static int settings_main_row_height(void) {
     return 82;
 }
 #define SETTINGS_ROW_H settings_main_row_height()
+#if KIIKO_BOARD_METALIO47
+#define SETTINGS_WIRELESS_ROWS 4
+#else
 #define SETTINGS_WIRELESS_ROWS 3
-#if KIIKO_BOARD_METALIO47
-#define SETTINGS_DISPLAY_ROWS 8
-#else
-#define SETTINGS_DISPLAY_ROWS 7
 #endif
-#define SETTINGS_PERSONAL_ROWS 4
-#if KIIKO_BOARD_METALIO47
-#define SETTINGS_MAINTENANCE_ROWS 6
-#else
-#define SETTINGS_MAINTENANCE_ROWS 5
-#endif
+#define SETTINGS_DISPLAY_ROWS 4
+#define SETTINGS_MAINTENANCE_ROWS 2
 #define SETTINGS_WIRELESS_Y (180 + settings_profile_height() + 77)
 #define SETTINGS_DISPLAY_Y (SETTINGS_WIRELESS_Y + SETTINGS_WIRELESS_ROWS * SETTINGS_ROW_H + 78)
-#define SETTINGS_PERSONAL_Y (SETTINGS_DISPLAY_Y + SETTINGS_DISPLAY_ROWS * SETTINGS_ROW_H + 78)
-#define SETTINGS_MAINTENANCE_Y (SETTINGS_PERSONAL_Y + SETTINGS_PERSONAL_ROWS * SETTINGS_ROW_H + 78)
+#define SETTINGS_MAINTENANCE_Y (SETTINGS_DISPLAY_Y + SETTINGS_DISPLAY_ROWS * SETTINGS_ROW_H + 78)
+
+#define SETTINGS_ADV_GENERAL_ROWS 7
+#if KIIKO_BOARD_METALIO47
+#define SETTINGS_ADV_MAINT_ROWS 5
+#else
+#define SETTINGS_ADV_MAINT_ROWS 4
+#endif
+#define SETTINGS_ADV_GENERAL_Y 236
+#define SETTINGS_ADV_MAINT_Y (SETTINGS_ADV_GENERAL_Y + SETTINGS_ADV_GENERAL_ROWS * SETTINGS_ROW_H + 78)
+#define SETTINGS_ADV_SCROLL_MAX \
+    (SETTINGS_ADV_MAINT_Y + SETTINGS_ADV_MAINT_ROWS * SETTINGS_ROW_H - UI_NAV_REFRESH_END + 12)
 // 设置行图标：32 像素盒，在行高 68 里垂直居中；墨色统一，避免一行一个灰度。
 // Setting row icons: a 32 px box centred in the 68 px row with one shared ink level.
 #define SETTINGS_UNLOCK_ICON 18
@@ -650,7 +657,7 @@ static bool time_save(void) {
 
 #if KIIKO_BOARD_METALIO47
 static bool settings_plain_list(void) {
-    return s_page==SETTINGS_MAIN||s_page==SETTINGS_BLUETOOTH||s_page==SETTINGS_BLE_SCAN;
+    return s_page==SETTINGS_MAIN||s_page==SETTINGS_ADVANCED||s_page==SETTINGS_BLUETOOTH||s_page==SETTINGS_BLE_SCAN;
 }
 #endif
 static void settings_card(uint8_t *fb, EpdRect rect, int radius, uint8_t fill, uint8_t edge) {
@@ -906,22 +913,23 @@ static void settings_switch(uint8_t *fb, int center_y, bool active) {
     epd_draw_circle(cx, track.y + 19, 16, 0x30, fb);
 }
 
-static void setting_group(uint8_t *fb, int title_y, const char *title,
-                          int card_y, const int icons[], const char *const labels[],
-                          const char *const values[], int count) {
+static void setting_group_at(uint8_t *fb, int title_y, const char *title,
+                             int card_y, int scroll, int top_clip,
+                             const int icons[], const char *const labels[],
+                             const char *const values[], int count) {
     const int row_height = SETTINGS_ROW_H;
-    title_y -= s_main_scroll;
-    card_y -= s_main_scroll;
+    title_y -= scroll;
+    card_y -= scroll;
     // 屏外的行不测字、不生成字形；保留卡片边界与原滚动坐标。
     // Skip off-screen glyph work while preserving card boundaries and scroll coordinates.
-    if (card_y + count * row_height <= 160 || title_y >= settings_viewport_end()) return;
-    if (title_y + ui_text_effective_px(20) > 160 && title_y < settings_viewport_end())
+    if (card_y + count * row_height <= top_clip || title_y >= settings_viewport_end()) return;
+    if (title_y + ui_text_effective_px(20) > top_clip && title_y < settings_viewport_end())
         ui_text(fb, 42, title_y, 20, title, EPD_DRAW_ALIGN_LEFT, false);
     settings_card(fb, (EpdRect){36, card_y, 612, count * row_height}, 22,
                   UI_GRAY_WHITE, 0x70);
     for (int i = 0; i < count; ++i) {
         int y = card_y + i * row_height;
-        if (y + row_height <= 160 || y >= settings_viewport_end()) continue;
+        if (y + row_height <= top_clip || y >= settings_viewport_end()) continue;
         if (i) settings_divider(fb, y, 88, 544);
         setting_icon(fb, icons[i], 67, y + row_height / 2);
         if (icons[i] == SETTINGS_UNLOCK_ICON) {
@@ -940,6 +948,12 @@ static void setting_group(uint8_t *fb, int title_y, const char *title,
         // Navigation is an icon, independent of the font cmap and value truncation.
         ui_draw_icon(fb,625,y+row_height/2,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
     }
+}
+
+static void setting_group(uint8_t *fb, int title_y, const char *title,
+                          int card_y, const int icons[], const char *const labels[],
+                          const char *const values[], int count) {
+    setting_group_at(fb, title_y, title, card_y, s_main_scroll, 160, icons, labels, values, count);
 }
 
 static void setting_toggle(uint8_t *fb, int y, const char *title, const char *detail, bool active) {
@@ -1705,56 +1719,86 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
         ui_text_vc(fb,588,profile_y+53,20,"编辑",EPD_DRAW_ALIGN_RIGHT,false);
         ui_draw_icon(fb,625,profile_y+profile_h/2,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
     }
-    char wifi[56];snprintf(wifi,sizeof(wifi),"%s",s_main_wifi_saved?s_main_wifi:"未配置");
-    const char *connection_labels[]={"WiFi","蓝牙翻页器","日期与时间"};
-    const char *connection_values[]={wifi,app_settings_ble_turner()?"已开启":"已关闭","设置"};
-    const int connection_icons[]={0,1,6};
-    setting_group(fb,SETTINGS_WIRELESS_Y-49,"连接与时间",SETTINGS_WIRELESS_Y,
-                  connection_icons,connection_labels,connection_values,SETTINGS_WIRELESS_ROWS);
-    char font_name[96],contrast[24],idle[24],signature[96];
-    snprintf(font_name,sizeof(font_name),"%s · %u%%",system_font_label(app_settings_system_font_path()),app_settings_system_font_size());
-    snprintf(contrast,sizeof(contrast),"%u%%",app_settings_system_contrast());
-    unsigned minutes=app_settings_auto_lock_minutes();
-    if(minutes)snprintf(idle,sizeof(idle),"%u 分钟",minutes);else strcpy(idle,"关闭");
+    if (s_page == SETTINGS_ADVANCED) {
+        char contrast[24], idle[24], signature[96];
+        snprintf(contrast, sizeof(contrast), "%u%%", app_settings_system_contrast());
+        unsigned minutes = app_settings_auto_lock_minutes();
+        if (minutes) snprintf(idle, sizeof(idle), "%u 分钟", minutes);
+        else strcpy(idle, "关闭");
+        snprintf(signature, sizeof(signature), "%s",
+                 app_settings_status_signature()[0] ? app_settings_status_signature() : "未设置");
+        const char *adv_labels[] = {
+            "日期与时间", "自动休眠锁屏", "双击解锁", "锁屏密码",
+            "系统对比度", "首页强刷", "状态栏签名",
+        };
+        const char *adv_values[] = {
+            "设置", idle, "", lock_pin_enabled() ? "已开启" : "已关闭",
+            contrast, app_settings_home_full_refresh() ? "开启" : "关闭", signature,
+        };
+        const int adv_icons[] = {6, 14, SETTINGS_UNLOCK_ICON, 16, 7, 11, 10};
+        setting_group_at(fb, SETTINGS_ADV_GENERAL_Y - 49, "时间、显示与锁屏", SETTINGS_ADV_GENERAL_Y,
+                         s_adv_scroll, 190, adv_icons, adv_labels, adv_values, SETTINGS_ADV_GENERAL_ROWS);
+#if KIIKO_BOARD_METALIO47
+        const char *maint_labels[] = {"内存卡恢复", "保存与恢复", "屏幕修复", "BOOT 刷机", "恢复出厂设置"};
+        const char *maint_values[] = {"挂卡与字体", "配置", "清除条纹", "电脑刷机", "重置系统"};
+        const int maint_icons[] = {11, 8, 17, 13, 11};
+#else
+        const char *maint_labels[] = {"保存与恢复", "屏幕修复", "BOOT 刷机", "恢复出厂设置"};
+        const char *maint_values[] = {"配置", "清除条纹", "电脑刷机", "重置系统"};
+        const int maint_icons[] = {8, 17, 13, 11};
+#endif
+        setting_group_at(fb, SETTINGS_ADV_MAINT_Y - 49, "维护与重置", SETTINGS_ADV_MAINT_Y,
+                         s_adv_scroll, 190, maint_icons, maint_labels, maint_values, SETTINGS_ADV_MAINT_ROWS);
+        ui_fill_rect_fast((EpdRect){0, 0, UI_LOCK_WIDTH, 190}, UI_GRAY_WHITE, fb);
+        ui_nav_status(fb);
+        back_header(fb, "高级与维护");
+        if (s_notice[0]) {
+            ui_text_vc(fb, 612, 114, 20, s_notice, EPD_DRAW_ALIGN_RIGHT, false);
+        }
+        return;
+    }
+    char wifi[56]; snprintf(wifi, sizeof(wifi), "%s", s_main_wifi_saved ? s_main_wifi : "未配置");
+    char font_name[96];
+    snprintf(font_name, sizeof(font_name), "%s · %u%%",
+             system_font_label(app_settings_system_font_path()), app_settings_system_font_size());
 #if KIIKO_BOARD_METALIO47
     uint8_t smode = app_settings_shutdown_mode();
     const char *smode_str = smode == APP_SHUTDOWN_IMMEDIATE ? "彻底断电"
         : smode == APP_SHUTDOWN_LIGHT_10M ? "浅睡10分钟"
         : smode == APP_SHUTDOWN_LIGHT_30M ? "浅睡30分钟" : "永不关机";
-    const char *display_labels[]={"系统字体","系统对比度","主页刷新模式","首页强刷","自动休眠锁屏","双击解锁","关机睡眠","前光与振动"};
+    const char *connection_labels[] = {"WiFi", "蓝牙翻页器", "关机睡眠", "前光与振动"};
+    const char *connection_values[] = {wifi, app_settings_ble_turner() ? "已开启" : "已关闭", smode_str, "亮度与色温"};
+    const int connection_icons[] = {0, 1, 9, 7};
 #else
-    const char *display_labels[]={"系统字体","系统对比度","主页刷新模式","首页强刷","自动休眠锁屏","双击解锁","关机睡眠"};
+    const char *connection_labels[] = {"WiFi", "蓝牙翻页器", "关机睡眠"};
+    const char *connection_values[] = {wifi, app_settings_ble_turner() ? "已开启" : "已关闭",
+        app_settings_staged_shutdown() ? "先浅后深" : "彻底断电"};
+    const int connection_icons[] = {0, 1, 9};
 #endif
-    const char *display_values[]={font_name,contrast,
-        app_settings_main_refresh_mode()==APP_MAIN_REFRESH_FAST?"快刷":app_settings_main_refresh_mode()==APP_MAIN_REFRESH_WATER?"水波纹":"普通",
-#if KIIKO_BOARD_METALIO47
-        app_settings_home_full_refresh()?"开启":"关闭",idle,"",smode_str,"亮度与色温"};
-    const int display_icons[]={2,7,15,11,14,SETTINGS_UNLOCK_ICON,9,7};
-#else
-        app_settings_home_full_refresh()?"开启":"关闭",idle,"",app_settings_staged_shutdown()?"先浅后深":"彻底断电"};
-    const int display_icons[]={2,7,15,11,14,SETTINGS_UNLOCK_ICON,9};
-#endif
-    setting_group(fb,SETTINGS_DISPLAY_Y-49,"显示",SETTINGS_DISPLAY_Y,
-                  display_icons,display_labels,display_values,SETTINGS_DISPLAY_ROWS);
-    snprintf(signature,sizeof(signature),"%s",app_settings_status_signature()[0]?app_settings_status_signature():"未设置");
-    const char *personal_labels[]={"书架样式","锁屏样式","锁屏密码","状态栏签名"};
-    const char *personal_values[]={app_settings_shelf_style()==5?"列表书架":app_settings_shelf_style()==6?"液态玻璃书架":app_settings_shelf_style()==1?"深色书轨":"亚克力书架",
-        app_settings_lock_style()==3?"透明书封":app_settings_lock_style()==2?"书架拼贴":app_settings_lock_style()==1?"壁纸":"阅读票根",
-        lock_pin_enabled()?"已开启":"已关闭",signature};
-    const int personal_icons[]={4,5,16,10};
-    setting_group(fb,SETTINGS_PERSONAL_Y-49,"个性化功能",SETTINGS_PERSONAL_Y,
-                  personal_icons,personal_labels,personal_values,SETTINGS_PERSONAL_ROWS);
-#if KIIKO_BOARD_METALIO47
-    const char *maintenance_labels[]={"系统升级","内存卡恢复","保存与恢复","屏幕修复","BOOT 刷机","恢复出厂设置"};
-    const char *maintenance_values[]={"OTA / TF 卡","挂卡与字体","配置","清除条纹","电脑刷机","重置系统"};
-    const int maintenance_icons[]={12,11,8,17,13,11};
-#else
-    const char *maintenance_labels[]={"系统升级","保存与恢复","屏幕修复","BOOT 刷机","恢复出厂设置"};
-    const char *maintenance_values[]={"OTA / TF 卡","配置","清除条纹","电脑刷机","重置系统"};
-    const int maintenance_icons[]={12,8,17,13,11};
-#endif
-    setting_group(fb,SETTINGS_MAINTENANCE_Y-49,"升级和恢复",SETTINGS_MAINTENANCE_Y,
-                  maintenance_icons,maintenance_labels,maintenance_values,SETTINGS_MAINTENANCE_ROWS);
+    setting_group(fb, SETTINGS_WIRELESS_Y - 49, "连接与电源", SETTINGS_WIRELESS_Y,
+                  connection_icons, connection_labels, connection_values, SETTINGS_WIRELESS_ROWS);
+
+    const char *display_labels[] = {"系统字体", "主页刷新模式", "书架样式", "锁屏样式"};
+    const char *display_values[] = {
+        font_name,
+        app_settings_main_refresh_mode() == APP_MAIN_REFRESH_FAST ? "快刷"
+            : app_settings_main_refresh_mode() == APP_MAIN_REFRESH_WATER ? "水波纹" : "普通",
+        app_settings_shelf_style() == 5 ? "列表书架"
+            : app_settings_shelf_style() == 6 ? "液态玻璃书架"
+            : app_settings_shelf_style() == 1 ? "深色书轨" : "亚克力书架",
+        app_settings_lock_style() == 3 ? "透明书封"
+            : app_settings_lock_style() == 2 ? "书架拼贴"
+            : app_settings_lock_style() == 1 ? "壁纸" : "阅读票根",
+    };
+    const int display_icons[] = {2, 15, 4, 5};
+    setting_group(fb, SETTINGS_DISPLAY_Y - 49, "显示与外观", SETTINGS_DISPLAY_Y,
+                  display_icons, display_labels, display_values, SETTINGS_DISPLAY_ROWS);
+
+    const char *maintenance_labels[] = {"系统升级", "高级与维护"};
+    const char *maintenance_values[] = {"OTA / TF 卡", "时间 · 锁屏 · 恢复"};
+    const int maintenance_icons[] = {12, 8};
+    setting_group(fb, SETTINGS_MAINTENANCE_Y - 49, "系统", SETTINGS_MAINTENANCE_Y,
+                  maintenance_icons, maintenance_labels, maintenance_values, SETTINGS_MAINTENANCE_ROWS);
     // 主列表也要有一行提示位：确认、修复结果都写在这里，不然点了没有任何回音。
     // The main list needs a notice line too: confirmation and the repair result land here, or a tap
     // would have no answer at all.
@@ -1822,7 +1866,8 @@ static void on_enter(app_ctx_t *ctx) {
     s_notice[0] = 0;
     s_ble_feedback[0] = 0;
     s_page = SETTINGS_MAIN;
-    s_style_scroll = s_main_scroll = s_font_page = s_wallpaper_page = 0;
+    s_sub_return_page = SETTINGS_MAIN;
+    s_style_scroll = s_main_scroll = s_adv_scroll = s_font_page = s_wallpaper_page = 0;
     s_collage_prepare_pending = false;
     s_scroll_drag_consumed = s_scroll_present_pending = false;
     s_wallpaper_selected = -1;
@@ -2092,7 +2137,7 @@ static app_redraw_t profile_editor_gesture(app_ctx_t *ctx, const ui_gesture_even
     if (ev->type != UI_GESTURE_TAP) return feedback ? profile_editor_paint(ctx, false) : APP_REDRAW_NONE;
     int x = ev->x0, y = ev->y0;
     if (y < 160) {
-        if (x < 160) { ui_keyboard_end(); s_page = s_editor_signature ? SETTINGS_MAIN : SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
+        if (x < 160) { ui_keyboard_end(); s_page = s_editor_signature ? s_sub_return_page : SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
         if (x > 510) goto save_text;
     }
     if (ui_text_input_tap(&s_editor_input, (EpdRect){36, 243, 612, 82}, 28,
@@ -2114,7 +2159,7 @@ save_text:
         return APP_REDRAW_PAGE;
     }
     ui_keyboard_end();
-    s_page = s_editor_signature ? SETTINGS_MAIN : SETTINGS_PROFILE;
+    s_page = s_editor_signature ? s_sub_return_page : SETTINGS_PROFILE;
     return APP_REDRAW_PAGE;
 }
 
@@ -2313,10 +2358,13 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if(s_page==SETTINGS_FACTORY_RESET)return reset_gesture(ctx,ev);
     if (s_page == SETTINGS_TEXT_EDIT) return profile_editor_gesture(ctx, ev);
-    if (s_page == SETTINGS_MAIN || s_page == SETTINGS_BLUETOOTH || s_page == SETTINGS_BLE_SCAN || s_page == SETTINGS_SHELF_STYLE) {
+    if (s_page == SETTINGS_MAIN || s_page == SETTINGS_ADVANCED || s_page == SETTINGS_BLUETOOTH || s_page == SETTINGS_BLE_SCAN || s_page == SETTINGS_SHELF_STYLE) {
         int limit = SETTINGS_SCROLL_MAX;
         int *offset = &s_main_scroll;
-        if (s_page == SETTINGS_SHELF_STYLE) {
+        if (s_page == SETTINGS_ADVANCED) {
+            limit = SETTINGS_ADV_SCROLL_MAX;
+            offset = &s_adv_scroll;
+        } else if (s_page == SETTINGS_SHELF_STYLE) {
             limit=263+SHELF_STYLE_CHOICES*253-23-settings_viewport_end()+12;
             offset=&s_style_scroll;
         } else if (s_page != SETTINGS_MAIN) {
@@ -2438,11 +2486,11 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_PAGE;
     }
     if (s_page == SETTINGS_SHELF_STYLE) {
-        if (y < 190) { s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
+        if (y < 190) { s_page = s_sub_return_page; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
         for (int i = 0; i < SHELF_STYLE_CHOICES; ++i) {
             if (y >= 242 && y >= 263 + i * 253 - s_style_scroll && y < 493 + i * 253 - s_style_scroll && y < settings_viewport_end() && ev->x0 >= 36 && ev->x0 < 648) {
                 app_settings_set_shelf_style(s_shelf_style_ids[i]);
-                s_page = SETTINGS_MAIN;
+                s_page = s_sub_return_page;
                 return APP_REDRAW_PAGE;
             }
         }
@@ -2451,7 +2499,14 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_page == SETTINGS_BLE_SCAN && y < 190) {
         ble_pt_scan_stop(); s_page = SETTINGS_BLUETOOTH; s_ble_scroll = 0; return APP_REDRAW_PAGE;
     }
-    if (s_page != SETTINGS_MAIN && y < 190) { s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
+    if (s_page == SETTINGS_ADVANCED && y < 190) {
+        s_notice[0] = 0;
+        s_page = SETTINGS_MAIN;
+        (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved);
+        settings_prepare_profile();
+        return APP_REDRAW_PAGE;
+    }
+    if (s_page != SETTINGS_MAIN && y < 190) { s_page = s_sub_return_page; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_LOCK_PIN) return APP_REDRAW_NONE;
     if (s_page == SETTINGS_AUTO_LOCK) {
         const uint8_t values[] = {1, 5, 10, 0};
@@ -2776,12 +2831,47 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         }
         return APP_REDRAW_NONE;
     }
+    if (s_page == SETTINGS_ADVANCED) {
+        if (y < 190 || y >= UI_NAV_TOP || ev->x0 < 36 || ev->x0 >= 648) return APP_REDRAW_NONE;
+        y += s_adv_scroll;
+        int row;
+        if (y >= SETTINGS_ADV_GENERAL_Y && y < SETTINGS_ADV_GENERAL_Y + SETTINGS_ADV_GENERAL_ROWS * SETTINGS_ROW_H) {
+            row = (y - SETTINGS_ADV_GENERAL_Y) / SETTINGS_ROW_H;
+            s_sub_return_page = SETTINGS_ADVANCED;
+            if (row == 0) s_page = SETTINGS_TIME;
+            else if (row == 1) s_page = SETTINGS_AUTO_LOCK;
+            else if (row == 2) app_settings_set_wake_presses(app_settings_wake_presses() == 2 ? 1 : 2);
+            else if (row == 3) { s_page = SETTINGS_LOCK_PIN; s_notice[0] = 0; }
+            else if (row == 4) s_page = SETTINGS_SYSTEM_CONTRAST;
+            else if (row == 5) app_settings_set_home_full_refresh(!app_settings_home_full_refresh());
+            else profile_editor_open(true);
+            return APP_REDRAW_PAGE;
+        }
+        if (y >= SETTINGS_ADV_MAINT_Y && y < SETTINGS_ADV_MAINT_Y + SETTINGS_ADV_MAINT_ROWS * SETTINGS_ROW_H) {
+            row = (y - SETTINGS_ADV_MAINT_Y) / SETTINGS_ROW_H;
+            s_sub_return_page = SETTINGS_ADVANCED;
+#if KIIKO_BOARD_METALIO47
+            if (row == 0) { s_page = SETTINGS_SD_RECOVERY; s_sd_notice[0] = 0; return APP_REDRAW_PAGE; }
+            --row;
+#endif
+            if (row == 0) { s_page = SETTINGS_CONFIG; s_config_confirm = false; s_notice[0] = 0; }
+            else if (row == 1) {
+                s_panel_repair_pending = true;
+                snprintf(s_notice, sizeof(s_notice), "屏幕修复中…");
+                return APP_REDRAW_PAGE;
+            } else if (row == 2) { s_boot_pending = false; s_boot_notice[0] = 0; s_page = SETTINGS_BOOT; }
+            else { s_page = SETTINGS_FACTORY_RESET; s_reset_confirm = s_reset_pending = false; s_reset_notice[0] = 0; }
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
     if (y<160 || y>=UI_NAV_TOP || ev->x0<36 || ev->x0>=648) return APP_REDRAW_NONE;
     y+=s_main_scroll;
-    if (y>=180 && y<180+settings_profile_height()) { s_page=SETTINGS_PROFILE;return APP_REDRAW_PAGE; }
+    if (y>=180 && y<180+settings_profile_height()) { s_sub_return_page=SETTINGS_MAIN; s_page=SETTINGS_PROFILE;return APP_REDRAW_PAGE; }
     int row;
     if (y>=SETTINGS_WIRELESS_Y && y<SETTINGS_WIRELESS_Y+SETTINGS_WIRELESS_ROWS*SETTINGS_ROW_H) {
         row=(y-SETTINGS_WIRELESS_Y)/SETTINGS_ROW_H;
+        s_sub_return_page=SETTINGS_MAIN;
         if(row==0) {
             extern const app_desc_t app_transfer;app_transfer_request_wifi_setup();ctx->request_app=&app_transfer;return APP_REDRAW_NONE;
         }
@@ -2789,56 +2879,26 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             s_page=SETTINGS_BLUETOOTH;s_ble_scroll=s_ble_learning=0;s_ble_notice[0]=s_ble_feedback[0]=0;
             ble_pt_raw_t unused;while(ble_pt_pop_raw(&unused)){}return APP_REDRAW_PAGE;
         }
-        s_page=SETTINGS_TIME;return APP_REDRAW_PAGE;
+        if(row==2) { s_page=SETTINGS_POWER_SLEEP;return APP_REDRAW_PAGE; }
+#if KIIKO_BOARD_METALIO47
+        s_page=SETTINGS_FRONTLIGHT;return APP_REDRAW_PAGE;
+#else
+        return APP_REDRAW_NONE;
+#endif
     }
     if(y>=SETTINGS_DISPLAY_Y && y<SETTINGS_DISPLAY_Y+SETTINGS_DISPLAY_ROWS*SETTINGS_ROW_H) {
         row=(y-SETTINGS_DISPLAY_Y)/SETTINGS_ROW_H;
+        s_sub_return_page=SETTINGS_MAIN;
         if(row==0) { ttf_font_scan();s_font_page=0;s_notice[0]=0;s_page=SETTINGS_SYSTEM_FONT; }
-        else if(row==1)s_page=SETTINGS_SYSTEM_CONTRAST;
-        else if(row==2)s_page=SETTINGS_MAIN_REFRESH;
-        else if(row==3)app_settings_set_home_full_refresh(!app_settings_home_full_refresh());
-        else if(row==4)s_page=SETTINGS_AUTO_LOCK;
-        else if(row==5)app_settings_set_wake_presses(app_settings_wake_presses()==2?1:2);
-#if KIIKO_BOARD_METALIO47
-        else if(row==6)s_page=SETTINGS_POWER_SLEEP;
-        else s_page=SETTINGS_FRONTLIGHT;
-#else
-        else s_page=SETTINGS_POWER_SLEEP;
-#endif
-        return APP_REDRAW_PAGE;
-    }
-    if(y>=SETTINGS_PERSONAL_Y && y<SETTINGS_PERSONAL_Y+SETTINGS_PERSONAL_ROWS*SETTINGS_ROW_H) {
-        row=(y-SETTINGS_PERSONAL_Y)/SETTINGS_ROW_H;
-        if(row==0) {s_page=SETTINGS_SHELF_STYLE;s_style_scroll=0;}
-        else if(row==1)s_page=SETTINGS_LOCK_STYLE;
-        else if(row==2){s_page=SETTINGS_LOCK_PIN;s_notice[0]=0;}
-        else profile_editor_open(true);
+        else if(row==1)s_page=SETTINGS_MAIN_REFRESH;
+        else if(row==2){s_page=SETTINGS_SHELF_STYLE;s_style_scroll=0;}
+        else s_page=SETTINGS_LOCK_STYLE;
         return APP_REDRAW_PAGE;
     }
     if(y>=SETTINGS_MAINTENANCE_Y && y<SETTINGS_MAINTENANCE_Y+SETTINGS_MAINTENANCE_ROWS*SETTINGS_ROW_H) {
         row=(y-SETTINGS_MAINTENANCE_Y)/SETTINGS_ROW_H;
-#if KIIKO_BOARD_METALIO47
-        if(row==1){s_page=SETTINGS_SD_RECOVERY;s_sd_notice[0]=0;return APP_REDRAW_PAGE;}
-        if(row>1)--row;
-#endif
-        if(row==4) {s_page=SETTINGS_FACTORY_RESET;s_reset_confirm=s_reset_pending=false;s_reset_notice[0]=0;}
-        else if(row==0)upgrade_open();
-        else if(row==1){s_page=SETTINGS_CONFIG;s_config_confirm=false;s_notice[0]=0;}
-        else if(row==2){
-            // 屏幕在刷新中途断电会停在半帧，常规差分刷新永远盖不掉那道条纹；点一下就整屏盲刷
-            // 一遍，然后自己把当前页面（含底栏）推回面板。
-            // A power cut mid-refresh leaves the panel half-driven, and an ordinary differential
-            // refresh can never cover that stripe. One tap runs the blind full-screen pass, which
-            // then pushes the current page -- navigation bar included -- back onto the panel.
-            s_panel_repair_pending=true;
-            snprintf(s_notice,sizeof(s_notice),"屏幕修复中…");
-            return APP_REDRAW_PAGE;
-        }
-#if KIIKO_BOARD_METALIO47
-        else {s_boot_pending=false;s_boot_notice[0]=0;s_page=SETTINGS_BOOT;}
-#else
-        else {s_boot_pending=false;s_page=SETTINGS_BOOT;}
-#endif
+        if(row==0) { s_sub_return_page=SETTINGS_MAIN; upgrade_open(); }
+        else { s_adv_scroll=0; s_notice[0]=0; s_page=SETTINGS_ADVANCED; }
         return APP_REDRAW_PAGE;
     }
     return APP_REDRAW_NONE;
@@ -2879,10 +2939,11 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     }
     if (s_page == SETTINGS_WALLPAPER) { s_page = SETTINGS_LOCK_STYLE; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_AVATAR) { s_page = SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
-    if (s_page == SETTINGS_TEXT_EDIT) { ui_keyboard_end(); s_page = s_editor_signature ? SETTINGS_MAIN : SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
+    if (s_page == SETTINGS_TEXT_EDIT) { ui_keyboard_end(); s_page = s_editor_signature ? s_sub_return_page : SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_PROFILE) { s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_TIME_EDIT) { s_page = SETTINGS_TIME; return APP_REDRAW_PAGE; }
-    if (s_page != SETTINGS_MAIN) { s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
+    if (s_page == SETTINGS_ADVANCED) { s_notice[0]=0; s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
+    if (s_page != SETTINGS_MAIN) { s_page = s_sub_return_page; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
     ui_nav_request(ctx, 0);
     return APP_REDRAW_NONE;
 }
@@ -3000,7 +3061,7 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
         return true;
     }
     if (redraw == APP_REDRAW_AREA && s_scroll_present_pending &&
-        (s_page == SETTINGS_MAIN || s_page == SETTINGS_BLUETOOTH || s_page == SETTINGS_BLE_SCAN ||
+        (s_page == SETTINGS_MAIN || s_page == SETTINGS_ADVANCED || s_page == SETTINGS_BLUETOOTH || s_page == SETTINGS_BLE_SCAN ||
          s_page == SETTINGS_SHELF_STYLE || s_page == SETTINGS_SYSTEM_FONT ||
          s_page == SETTINGS_WALLPAPER || s_page == SETTINGS_AVATAR)) {
         s_scroll_present_pending = false;
