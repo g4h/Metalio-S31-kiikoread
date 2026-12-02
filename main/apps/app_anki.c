@@ -259,7 +259,10 @@ static void close_study(void) {
 
 static void play_current_audio(void) {
 #if KIIKO_BOARD_METALIO47
-    if (!s_deck_open || s_cur_idx == UINT32_MAX || s_card.audio_len == 0 || s_cfg.muted) return;
+    if (!s_deck_open || s_cur_idx == UINT32_MAX || s_card.audio_len == 0 ||
+        s_cfg.muted || metalio_audio_get_volume() <= 0) {
+        return;
+    }
     if (s_card.audio_len > ANKI_AUDIO_BUF_MAX) return;
     if (s_cur_audio_idx == s_cur_idx && s_cur_audio_len == s_card.audio_len && s_audio_buf) {
         (void)metalio_audio_play_adpcm(s_audio_buf, s_card.audio_len);
@@ -451,13 +454,13 @@ static int utf8_char_bytes(const char *s) {
 }
 
 static void layout_wrapped_section(uint8_t *fb, int x, int max_w, int y_start, int max_y,
-                                   int px, int line_h, const char *text,
+                                   int px, int line_h, const char *text, const char *end,
                                    int *y_io, int *page_io, bool *has_content_io,
                                    int target_page) {
-    if (!text || !text[0]) return;
+    if (!text || !text[0] || (end && text >= end)) return;
     const char *p = text;
     char line[256];
-    while (*p) {
+    while (*p && (!end || p < end)) {
         if (*p == '\n') {
             p++;
             if (*has_content_io) *y_io += line_h / 2;
@@ -466,8 +469,9 @@ static void layout_wrapped_section(uint8_t *fb, int x, int max_w, int y_start, i
         size_t len = 0;
         size_t last_space = 0;
         const char *q = p;
-        while (*q && *q != '\n') {
+        while (*q && (!end || q < end) && *q != '\n') {
             int cb = utf8_char_bytes(q);
+            if (end && q + cb > end) cb = (int)(end - q);
             if (len + (size_t)cb >= sizeof(line)) break;
             memcpy(line + len, q, (size_t)cb);
             line[len + (size_t)cb] = 0;
@@ -482,7 +486,7 @@ static void layout_wrapped_section(uint8_t *fb, int x, int max_w, int y_start, i
             len += (size_t)cb;
             q += cb;
         }
-        if (*q && *q != '\n' && last_space > 0) {
+        if (*q && (!end || q < end) && *q != '\n' && last_space > 0) {
             len = last_space;
             q = p + last_space + 1;
         }
@@ -498,8 +502,8 @@ static void layout_wrapped_section(uint8_t *fb, int x, int max_w, int y_start, i
         *y_io += line_h;
         *has_content_io = true;
         p = q;
-        while (*p == ' ') p++;
-        if (*p == '\n') p++;
+        while ((!end || p < end) && *p == ' ') p++;
+        if ((!end || p < end) && *p == '\n') p++;
     }
 }
 
@@ -509,8 +513,21 @@ static void render_answer_body(uint8_t *fb, int y_start, int max_y,
     int page = 0;
     bool has_content = false;
     if (s_card.meaning[0]) {
-        layout_wrapped_section(fb, 32, 620, y_start, max_y, 52, 66,
-                               s_card.meaning, &y, &page, &has_content, target_page);
+        const char *ext = strstr(s_card.meaning, "\n\n");
+        if (ext && ext > s_card.meaning) {
+            layout_wrapped_section(fb, 32, 620, y_start, max_y, 52, 66,
+                                   s_card.meaning, ext, &y, &page, &has_content, target_page);
+            ext += 2;
+            while (*ext == '\n') ext++;
+            if (*ext) {
+                if (has_content) y += 12;
+                layout_wrapped_section(fb, 32, 620, y_start, max_y, 42, 54,
+                                       ext, NULL, &y, &page, &has_content, target_page);
+            }
+        } else {
+            layout_wrapped_section(fb, 32, 620, y_start, max_y, 52, 66,
+                                   s_card.meaning, NULL, &y, &page, &has_content, target_page);
+        }
     }
     if (s_card.example[0]) {
         if (has_content) {
@@ -527,12 +544,19 @@ static void render_answer_body(uint8_t *fb, int y_start, int max_y,
             }
         }
         layout_wrapped_section(fb, 32, 620, y_start, max_y, 42, 54,
-                               s_card.example, &y, &page, &has_content, target_page);
+                               s_card.example, NULL, &y, &page, &has_content, target_page);
     }
     if (total_pages_out) *total_pages_out = page + 1;
 }
 
-static EpdRect back_btn_rect(void) { return (EpdRect){32, 75, 64, 64}; }
+#define ANKI_BACK_ICON_PX 72
+
+static EpdRect back_btn_rect(void) { return (EpdRect){22, 68, 92, 80}; }
+
+static void render_back_btn(uint8_t *fb) {
+    /* Render native 72px circle-chevron-left in the top-left header for a larger visual & hit target. */
+    ui_draw_icon(fb, 68, 107, ANKI_BACK_ICON_PX, UI_ICON_ANIMATE_CIRCLE_CHEVRON_LEFT, 0x30);
+}
 static EpdRect refresh_btn_rect(void) { return (EpdRect){532, 75, 116, 64}; }
 static EpdRect resume_btn_rect(void) { return (EpdRect){36, 214, 612, 78}; }
 static EpdRect audio_btn_rect(void) { return (EpdRect){504, 75, 144, 64}; }
@@ -580,7 +604,7 @@ static void format_limit_label(uint32_t limit, char *out, size_t cap) {
 static void render_deck_list(uint8_t *fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
-    ui_nav_back(fb, 36, 79);
+    render_back_btn(fb);
     ui_text_vc(fb, 342, 107, 34, "背单词", EPD_DRAW_ALIGN_CENTER, false);
 
     EpdRect rb = refresh_btn_rect();
@@ -639,7 +663,7 @@ static void render_deck_list(uint8_t *fb) {
 static void render_study(uint8_t *fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
-    ui_nav_back(fb, 36, 79);
+    render_back_btn(fb);
 
     anki_counts_t cnt;
     anki_srs_counts_ex(s_states, s_deck.hdr.card_count, s_today_day,
@@ -747,7 +771,7 @@ static void render_study(uint8_t *fb) {
 static void render_settings(uint8_t *fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
-    ui_nav_back(fb, 36, 79);
+    render_back_btn(fb);
     ui_text_vc(fb, 342, 98, 32, "牌组参数设置", EPD_DRAW_ALIGN_CENTER, false);
     char sub[64];
     snprintf(sub, sizeof(sub), "%.*s", 31, s_deck.hdr.deck_name);
@@ -756,9 +780,9 @@ static void render_settings(uint8_t *fb) {
     ui_text(fb, 36, 186, 21, "点击条目即可切换，修改后立即保存", EPD_DRAW_ALIGN_LEFT, false);
 
     static const char *const k_learn_labels[4] = {
-        "1分 / 10分",
-        "1 / 5 / 15分",
-        "5分 / 20分",
+        "2分 / 15分",
+        "2分 / 8分 / 20分",
+        "5分 / 30分",
         "立即复习",
     };
     const char *learn_val = k_learn_labels[s_cfg.learn_preset <= ANKI_LEARN_INSTANT ? s_cfg.learn_preset : 0];
@@ -815,7 +839,7 @@ static unsigned pct_of(uint32_t part, uint32_t total) {
 static void render_stats(uint8_t *fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
-    ui_nav_back(fb, 36, 79);
+    render_back_btn(fb);
     ui_text_vc(fb, 342, 98, 32, "学习统计", EPD_DRAW_ALIGN_CENTER, false);
     char sub[64];
     snprintf(sub, sizeof(sub), "%.*s", 31, s_deck.hdr.deck_name);
@@ -1151,6 +1175,30 @@ static app_redraw_t return_to_study_from_subview(void) {
     return APP_REDRAW_PAGE;
 }
 
+/**
+ * Cycle Metalio speaker volume in 20% increments (unmuting if needed) and preview audio.
+ */
+static app_redraw_t tap_audio_button(void) {
+#if KIIKO_BOARD_METALIO47
+    int next = 20;
+    if (s_cfg.muted) {
+        s_cfg.muted = 0;
+        (void)anki_config_save(s_config_path, &s_cfg);
+    } else {
+        int vol = metalio_audio_get_volume();
+        next = ((vol / 20) + 1) * 20;
+        if (next > 100) next = 0;
+    }
+    metalio_audio_set_volume(next);
+    if (next > 0) play_current_audio();
+    else metalio_audio_stop();
+    return APP_REDRAW_PAGE;
+#else
+    play_current_audio();
+    return APP_REDRAW_NONE;
+#endif
+}
+
 static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (ev->type != UI_GESTURE_TAP &&
         ev->type != UI_GESTURE_SWIPE_L && ev->type != UI_GESTURE_SWIPE_R) {
@@ -1273,8 +1321,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
     if (s_card.audio_len > 0 && ui_rect_hit(audio_btn_rect(), ev->x0, ev->y0)) {
-        play_current_audio();
-        return APP_REDRAW_NONE;
+        return tap_audio_button();
     }
     if (!s_revealed) {
         if (ev->y0 >= 216) {

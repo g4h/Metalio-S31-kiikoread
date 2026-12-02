@@ -17,8 +17,8 @@ extern "C" {
 #define KCFG_MAGIC "KCFG01"
 #define KANKI_WORD_MAX 128
 #define KANKI_PHONETIC_MAX 160
-#define KANKI_MEANING_MAX 512
-#define KANKI_EXAMPLE_MAX 512
+#define KANKI_MEANING_MAX 4096
+#define KANKI_EXAMPLE_MAX 1024
 
 typedef enum {
     ANKI_NEW = 0,
@@ -99,9 +99,9 @@ typedef enum {
 } anki_new_order_t;
 
 typedef enum {
-    ANKI_LEARN_1_10 = 0,     /* 1m, 10m (Anki default) */
-    ANKI_LEARN_1_5_15 = 1,   /* 1m, 5m, 15m */
-    ANKI_LEARN_5_20 = 2,     /* 5m, 20m */
+    ANKI_LEARN_2_15 = 0,     /* 2m, 15m (default) */
+    ANKI_LEARN_2_8_20 = 1,   /* 2m, 8m, 20m */
+    ANKI_LEARN_5_30 = 2,     /* 5m, 30m */
     ANKI_LEARN_INSTANT = 3,  /* immediate graduation on Good */
 } anki_learn_preset_t;
 

@@ -127,6 +127,8 @@ def export(build, output, board):
         args.append(f'{offset:#x} {name}')
         flash_pairs.extend([f'{offset:#x}', name])
     shutil.copy2(app, output / f"kiikoread-{board}-{identity['version']}.bin")
+    if board == 'metalio47':
+        shutil.copy2(app, output / 'Metalio-S31-update.bin')
     (output / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n',
                                           encoding='utf-8')
     (output / 'flash_args').write_text('\n'.join(args) + '\n', encoding='utf-8')

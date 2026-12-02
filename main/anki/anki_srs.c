@@ -335,7 +335,7 @@ void anki_config_default(anki_deck_config_t *cfg) {
     cfg->auto_play = 1;
     cfg->new_order = ANKI_ORDER_SEQ;
     cfg->review_first = 1;
-    cfg->learn_preset = ANKI_LEARN_1_10;
+    cfg->learn_preset = ANKI_LEARN_2_15;
     cfg->scheduler = ANKI_SCHED_FSRS;
     cfg->desired_retention = 90;
     cfg->muted = 0;
@@ -348,7 +348,7 @@ static void sanitize_config(anki_deck_config_t *cfg) {
     cfg->auto_play = cfg->auto_play ? 1 : 0;
     cfg->new_order = (cfg->new_order == ANKI_ORDER_RAND) ? ANKI_ORDER_RAND : ANKI_ORDER_SEQ;
     cfg->review_first = cfg->review_first ? 1 : 0;
-    if (cfg->learn_preset > ANKI_LEARN_INSTANT) cfg->learn_preset = ANKI_LEARN_1_10;
+    if (cfg->learn_preset > ANKI_LEARN_INSTANT) cfg->learn_preset = ANKI_LEARN_2_15;
     if (cfg->scheduler > ANKI_SCHED_FSRS) cfg->scheduler = ANKI_SCHED_FSRS;
     if (cfg->desired_retention != 85 && cfg->desired_retention != 90 && cfg->desired_retention != 95) {
         cfg->desired_retention = 90;
@@ -442,23 +442,23 @@ static uint32_t pick_review_or_new(const anki_card_state_t *states, uint32_t cou
 }
 
 static size_t get_learn_steps(uint8_t preset, const uint16_t **steps_out) {
-    static const uint16_t k_steps_1_10[] = {1, 10};
-    static const uint16_t k_steps_1_5_15[] = {1, 5, 15};
-    static const uint16_t k_steps_5_20[] = {5, 20};
+    static const uint16_t k_steps_2_15[] = {2, 15};
+    static const uint16_t k_steps_2_8_20[] = {2, 8, 20};
+    static const uint16_t k_steps_5_30[] = {5, 30};
     switch (preset) {
-        case ANKI_LEARN_1_5_15:
-            *steps_out = k_steps_1_5_15;
-            return sizeof(k_steps_1_5_15) / sizeof(k_steps_1_5_15[0]);
-        case ANKI_LEARN_5_20:
-            *steps_out = k_steps_5_20;
-            return sizeof(k_steps_5_20) / sizeof(k_steps_5_20[0]);
+        case ANKI_LEARN_2_8_20:
+            *steps_out = k_steps_2_8_20;
+            return sizeof(k_steps_2_8_20) / sizeof(k_steps_2_8_20[0]);
+        case ANKI_LEARN_5_30:
+            *steps_out = k_steps_5_30;
+            return sizeof(k_steps_5_30) / sizeof(k_steps_5_30[0]);
         case ANKI_LEARN_INSTANT:
             *steps_out = NULL;
             return 0;
-        case ANKI_LEARN_1_10:
+        case ANKI_LEARN_2_15:
         default:
-            *steps_out = k_steps_1_10;
-            return sizeof(k_steps_1_10) / sizeof(k_steps_1_10[0]);
+            *steps_out = k_steps_2_15;
+            return sizeof(k_steps_2_15) / sizeof(k_steps_2_15[0]);
     }
 }
 

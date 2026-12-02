@@ -172,36 +172,54 @@ int main(void) {
 
     /* 6. Timed minute-level learning steps + Learn Ahead (SM-2) */
     anki_deck_config_t tcfg;
-    anki_config_default(&tcfg); /* ANKI_LEARN_1_10: {1m, 10m} */
+    anki_config_default(&tcfg); /* ANKI_LEARN_2_15: {2m, 15m} */
     tcfg.scheduler = ANKI_SCHED_SM2;
     anki_card_state_t tst[3];
     anki_srs_init_states(tst, 3);
     uint32_t now_s = 1750000000U;
 
     anki_card_state_t sim = tst[0];
-    assert(anki_srs_rate_timed(&sim, ANKI_RATE_AGAIN, 20001, now_s, &tcfg) == 1);
-    assert(sim.state == ANKI_LEARNING && sim.interval_days == 0 && sim.due_day == now_s + 60U);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_AGAIN, 20001, now_s, &tcfg) == 2);
+    assert(sim.state == ANKI_LEARNING && sim.interval_days == 0 && sim.due_day == now_s + 120U);
 
     sim = tst[0];
-    assert(anki_srs_rate_timed(&sim, ANKI_RATE_HARD, 20001, now_s, &tcfg) == 6);
-    assert(sim.state == ANKI_LEARNING && sim.due_day == now_s + 360U);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_HARD, 20001, now_s, &tcfg) == 9);
+    assert(sim.state == ANKI_LEARNING && sim.due_day == now_s + 540U);
 
-    assert(anki_srs_rate_timed(&tst[0], ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 10);
-    assert(tst[0].state == ANKI_LEARNING && tst[0].interval_days == 1 && tst[0].due_day == now_s + 600U);
+    assert(anki_srs_rate_timed(&tst[0], ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 15);
+    assert(tst[0].state == ANKI_LEARNING && tst[0].interval_days == 1 && tst[0].due_day == now_s + 900U);
 
     /* Cooldown skips tst[0] and picks tst[1] (new) */
     assert(anki_srs_pick_next_timed(tst, 3, 20001, now_s + 60U, 1, 1, &tcfg, 0, 1) == 1);
 
-    /* After 10m expires, tst[0] is due and picked first */
-    assert(anki_srs_pick_next_timed(tst, 3, 20001, now_s + 600U, 1, 1, &tcfg, 1, 1) == 0);
+    /* After 15m expires, tst[0] is due and picked first */
+    assert(anki_srs_pick_next_timed(tst, 3, 20001, now_s + 900U, 1, 1, &tcfg, 1, 1) == 0);
     /* Second Good graduates tst[0] to ANKI_REVIEW (1 day) */
-    assert(anki_srs_rate_timed(&tst[0], ANKI_RATE_GOOD, 20001, now_s + 600U, &tcfg) == 0);
+    assert(anki_srs_rate_timed(&tst[0], ANKI_RATE_GOOD, 20001, now_s + 900U, &tcfg) == 0);
     assert(tst[0].state == ANKI_REVIEW && tst[0].interval_days == 1 && tst[0].due_day == 20002);
 
     /* Put tst[1] and tst[2] in cooling-down learning with today_new saturated -> Learn Ahead picks earliest */
-    assert(anki_srs_rate_timed(&tst[1], ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 10); /* due now_s+600 */
-    assert(anki_srs_rate_timed(&tst[2], ANKI_RATE_AGAIN, 20001, now_s, &tcfg) == 1); /* due now_s+60 */
+    assert(anki_srs_rate_timed(&tst[1], ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 15); /* due now_s+900 */
+    assert(anki_srs_rate_timed(&tst[2], ANKI_RATE_AGAIN, 20001, now_s, &tcfg) == 2); /* due now_s+120 */
     assert(anki_srs_pick_next_timed(tst, 3, 20001, now_s + 10U, tcfg.daily_new_limit, 0, &tcfg, 0, 1) == 2);
+
+    /* Verify ANKI_LEARN_2_8_20 and ANKI_LEARN_5_30 presets */
+    tcfg.learn_preset = ANKI_LEARN_2_8_20;
+    anki_srs_init_states(&sim, 1);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_AGAIN, 20001, now_s, &tcfg) == 2);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 8);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 20);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 0);
+    assert(sim.state == ANKI_REVIEW && sim.interval_days == 1);
+
+    tcfg.learn_preset = ANKI_LEARN_5_30;
+    anki_srs_init_states(&sim, 1);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_AGAIN, 20001, now_s, &tcfg) == 5);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_HARD, 20001, now_s, &tcfg) == 18);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 30);
+    assert(anki_srs_rate_timed(&sim, ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 0);
+    assert(sim.state == ANKI_REVIEW && sim.interval_days == 1);
+    tcfg.learn_preset = ANKI_LEARN_2_15;
 
     /* 7. FSRS-4.5 scheduler + config persistence + legacy .kcfg compat */
     anki_deck_config_t fcfg;
@@ -232,10 +250,10 @@ int main(void) {
     anki_card_state_t fcards[3];
     anki_srs_init_states(fcards, 3);
 
-    /* Learning step 0 -> Good -> 10m, then Good graduates via FSRS (~4d at 90%) */
-    assert(anki_srs_rate_timed(&fcards[0], ANKI_RATE_GOOD, 20000, now_s, &fcfg) == 10);
+    /* Learning step 0 -> Good -> 15m, then Good graduates via FSRS (~4d at 90%) */
+    assert(anki_srs_rate_timed(&fcards[0], ANKI_RATE_GOOD, 20000, now_s, &fcfg) == 15);
     assert(fcards[0].state == ANKI_LEARNING);
-    assert(anki_srs_rate_timed(&fcards[0], ANKI_RATE_GOOD, 20000, now_s + 600U, &fcfg) == 0);
+    assert(anki_srs_rate_timed(&fcards[0], ANKI_RATE_GOOD, 20000, now_s + 900U, &fcfg) == 0);
     assert(fcards[0].state == ANKI_REVIEW && (fcards[0].ease_x100 & 0x8000U) != 0);
     uint16_t iv_grad = fcards[0].interval_days;
     assert(iv_grad >= 3 && iv_grad <= 6);
@@ -267,6 +285,45 @@ int main(void) {
     assert(fstats.avg_ease_x100 >= 130 && fstats.avg_ease_x100 <= 400);
     anki_srs_rate(&on_time, ANKI_RATE_GOOD, on_time.due_day);
     assert((on_time.ease_x100 & 0x8000U) == 0 && on_time.ease_x100 >= 130 && on_time.ease_x100 <= 400);
+
+    /* 8. Long meaning (>512B, up to 4096B) and example (>512B, up to 1024B) roundtrip */
+    char long_m[2601], long_e[801];
+    memset(long_m, 'M', 2600); long_m[2600] = 0;
+    memset(long_e, 'E', 800); long_e[800] = 0;
+    FILE *lf = fopen("long.kanki", "wb");
+    assert(lf);
+    kanki_header_t lhdr = {0};
+    memcpy(lhdr.magic, KANKI_MAGIC, 7);
+    lhdr.version = 1;
+    lhdr.card_count = 1;
+    lhdr.index_offset = sizeof(kanki_header_t);
+    lhdr.text_offset = sizeof(kanki_header_t) + sizeof(kanki_entry_t);
+    lhdr.audio_offset = lhdr.text_offset + (uint32_t)(strlen(w) + strlen(ph) + 2600 + 800);
+    snprintf(lhdr.deck_name, sizeof(lhdr.deck_name), "LongDeck");
+    kanki_entry_t lent = {
+        .text_off = 0,
+        .word_len = (uint16_t)strlen(w),
+        .phonetic_len = (uint16_t)strlen(ph),
+        .meaning_len = 2600,
+        .example_len = 800,
+        .audio_off = 0,
+        .audio_len = 0,
+        .note_id = 99,
+    };
+    fwrite(&lhdr, sizeof(lhdr), 1, lf);
+    fwrite(&lent, sizeof(lent), 1, lf);
+    fwrite(w, 1, strlen(w), lf);
+    fwrite(ph, 1, strlen(ph), lf);
+    fwrite(long_m, 1, 2600, lf);
+    fwrite(long_e, 1, 800, lf);
+    fclose(lf);
+    anki_deck_t ldeck;
+    assert(anki_deck_open(&ldeck, "long.kanki"));
+    anki_card_content_t lcard;
+    assert(anki_deck_read_card(&ldeck, 0, &lcard));
+    assert(strlen(lcard.meaning) == 2600 && strlen(lcard.example) == 800);
+    assert(strcmp(lcard.meaning, long_m) == 0 && strcmp(lcard.example, long_e) == 0);
+    anki_deck_close(&ldeck);
 
     puts("PASS: anki_srs + anki_adpcm host tests");
     return 0;

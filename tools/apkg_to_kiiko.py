@@ -29,8 +29,15 @@ STEP_TABLE = (
     27086, 29794, 32767,
 )
 
+KANKI_WORD_MAX = 128
+KANKI_PHONETIC_MAX = 160
+KANKI_MEANING_MAX = 4096
+KANKI_EXAMPLE_MAX = 1024
+
+STYLE_SCRIPT_RE = re.compile(r"<\s*(?:style|script)\b[^>]*>.*?<\s*/\s*(?:style|script)\s*>", re.IGNORECASE | re.DOTALL)
 TAG_RE = re.compile(r"<[^>]+>")
-BR_RE = re.compile(r"<\s*(?:br|/p|/div|/li)\b[^>]*>", re.IGNORECASE)
+BR_RE = re.compile(r"<\s*(?:br|/p|/div|/li|/dd|/dt|/tr)\b[^>]*>", re.IGNORECASE)
+INLINE_SEP_RE = re.compile(r"</(?:span|a)>\s*(?=<span\b)", re.IGNORECASE)
 SOUND_RE = re.compile(r"\[sound:([^\]]+)\]")
 MULTI_NL_RE = re.compile(r"\n{3,}")
 MULTI_SP_RE = re.compile(r"[ \t\r\f\v]+")
@@ -39,8 +46,10 @@ MULTI_SP_RE = re.compile(r"[ \t\r\f\v]+")
 def clean_html(text: str) -> str:
     if not text:
         return ""
+    text = STYLE_SCRIPT_RE.sub("", text)
     text = SOUND_RE.sub("", text)
     text = BR_RE.sub("\n", text)
+    text = INLINE_SEP_RE.sub(" ", text)
     text = TAG_RE.sub("", text)
     text = html.unescape(text).replace("\xa0", " ")
     lines = [MULTI_SP_RE.sub(" ", ln).strip() for ln in text.splitlines()]
@@ -151,57 +160,135 @@ def encode_ima_adpcm(pcm: np.ndarray) -> bytes:
     return bytes(out[:pos])
 
 
-def decode_mp3_to_pcm16(mp3_bytes: bytes) -> np.ndarray | None:
-    if not mp3_bytes:
+def decode_mp3_to_pcm16(audio_bytes: bytes) -> np.ndarray | None:
+    if not audio_bytes:
         return None
-    try:
-        resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
-        chunks = []
-        with av.open(io.BytesIO(mp3_bytes), format="mp3") as container:
-            stream = next((s for s in container.streams if s.type == "audio"), None)
-            if stream is None:
-                return None
-            for pkt in container.demux(stream):
-                try:
-                    for frame in pkt.decode():
-                        for rf in resampler.resample(frame):
-                            chunks.append(rf.to_ndarray().reshape(-1))
-                except Exception:
+    for fmt in ("mp3", None):
+        try:
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            chunks = []
+            open_kwargs = {"format": fmt} if fmt else {}
+            with av.open(io.BytesIO(audio_bytes), **open_kwargs) as container:
+                stream = next((s for s in container.streams if s.type == "audio"), None)
+                if stream is None:
                     continue
-            try:
-                for rf in resampler.resample(None):
-                    chunks.append(rf.to_ndarray().reshape(-1))
-            except Exception:
-                pass
-        if not chunks:
-            return None
-        return np.concatenate(chunks)
-    except Exception:
-        return None
+                for pkt in container.demux(stream):
+                    try:
+                        for frame in pkt.decode():
+                            for rf in resampler.resample(frame):
+                                chunks.append(rf.to_ndarray().reshape(-1))
+                    except Exception:
+                        continue
+                try:
+                    for rf in resampler.resample(None):
+                        chunks.append(rf.to_ndarray().reshape(-1))
+                except Exception:
+                    pass
+            if chunks:
+                return np.concatenate(chunks)
+        except Exception:
+            continue
+    return None
 
 
-def pick_field_indices(field_names: list[str]) -> dict[str, int | list[int]]:
+def pick_field_indices(field_names: list[str]) -> dict[str, object]:
     lower = [f.lower() for f in field_names]
 
-    def find_one(keys: tuple[str, ...], default: int) -> int:
+    def find_one(keys: tuple[str, ...], default: int, exclude: tuple[str, ...] = ()) -> int:
         for k in keys:
             for idx, name in enumerate(lower):
-                if k in name:
+                if k in name and not any(ex in name for ex in exclude):
                     return idx
-        return default if default < len(field_names) else 0
+        return default if 0 <= default < len(field_names) else -1
 
-    word_i = find_one(("单词", "word", "front", "expression", "term"), 0)
-    phon_i = find_one(("音标", "phonetic", "ipa", "pron"), 1)
-    mean_i = find_one(("释义", "meaning", "back", "definition", "trans", "中文"), 2)
-    ex_indices: list[int] = []
+    word_i = find_one(("单词", "word", "front", "expression", "term", "question"), 0, ("vocabulary", "简明", "扩展"))
+    phon_i = find_one(("音标", "phonetic", "ipa", "pron"), -1, ("发音", "audio", "sound"))
+    ex_indices: list[int] = [
+        idx for idx, name in enumerate(lower)
+        if any(k in name for k in ("例句", "example", "sentence"))
+    ]
+
+    used = {word_i, *ex_indices}
+    if phon_i >= 0:
+        used.add(phon_i)
+    primary_mean: list[int] = []
+    star_indices: list[int] = []
+    extra_mean: list[tuple[str, int]] = []
+
     for idx, name in enumerate(lower):
-        if any(k in name for k in ("例句", "example", "sentence")):
-            ex_indices.append(idx)
-    if not ex_indices and len(field_names) >= 5:
+        if idx in used or any(k in name for k in ("发音", "audio", "sound")):
+            continue
+        if any(k in name for k in ("星级", "star")):
+            star_indices.append(idx)
+        elif any(k in name for k in ("中文释义", "释义", "meaning", "definition", "trans", "back", "answer")):
+            primary_mean.append(idx)
+        elif "中文" in name:
+            primary_mean.append(idx)
+        elif any(k in name for k in (
+            "vocabulary", "简明", "扩展", "柯林斯", "collins",
+            "牛津", "朗文", "英英", "详解", "解释", "note", "remark", "备注",
+        )):
+            extra_mean.append((field_names[idx], idx))
+
+    if not primary_mean:
+        for idx in range(len(field_names)):
+            if idx not in used and not any(k in lower[idx] for k in ("发音", "audio", "sound")):
+                primary_mean = [idx]
+                break
+    if not ex_indices and len(field_names) >= 5 and 3 not in used and 4 not in used and 3 not in primary_mean and 4 not in primary_mean:
         ex_indices = [3, 4]
-    elif not ex_indices and len(field_names) >= 4:
+    elif not ex_indices and len(field_names) >= 4 and 3 not in used and 3 not in primary_mean:
         ex_indices = [3]
-    return {"word": word_i, "phonetic": phon_i, "meaning": mean_i, "examples": ex_indices}
+
+    return {
+        "word": word_i,
+        "phonetic": phon_i,
+        "primary_mean": primary_mean,
+        "stars": star_indices,
+        "extra_mean": extra_mean,
+        "examples": ex_indices,
+    }
+
+
+def build_meaning_text(parts: list[str], spec: dict[str, object]) -> str:
+    def get_clean(idx: int) -> str:
+        return clean_html(parts[idx]) if 0 <= idx < len(parts) else ""
+
+    head_lines = [get_clean(idx) for idx in spec["primary_mean"]]  # type: ignore[index]
+    head_lines = [t for t in head_lines if t]
+
+    stars = [get_clean(idx) for idx in spec["stars"]]  # type: ignore[index]
+    stars = [s for s in stars if s and ("★" in s or not set(s) <= {"☆", " "})]
+    if stars:
+        head_lines.append(f"柯林斯 {' '.join(stars)}")
+
+    ext_blocks: list[str] = []
+    for label, idx in spec["extra_mean"]:  # type: ignore[index]
+        txt = get_clean(idx)
+        if not txt:
+            continue
+        ext_blocks.append(f"[{label}]\n{txt}")
+
+    head = "\n".join(head_lines)
+    if ext_blocks:
+        ext = "\n\n".join(ext_blocks)
+        return f"{head}\n\n{ext}" if head else ext
+    return head
+
+
+def build_example_text(parts: list[str], ex_indices: list[int]) -> str:
+    texts = [clean_html(parts[idx]) for idx in ex_indices if 0 <= idx < len(parts)]
+    texts = [t for t in texts if t]
+    if len(texts) == 2:
+        l0 = [ln for ln in texts[0].splitlines() if ln.strip()]
+        l1 = [ln for ln in texts[1].splitlines() if ln.strip()]
+        if l0 and len(l0) == len(l1):
+            paired: list[str] = []
+            for a, b in zip(l0, l1):
+                paired.append(a)
+                paired.append(b)
+            return "\n".join(paired)
+    return "\n".join(texts)
 
 
 def convert_apkg(apkg_path: Path, out_path: Path, deck_title: str | None, limit: int | None) -> None:
@@ -254,18 +341,20 @@ def convert_apkg(apkg_path: Path, out_path: Path, deck_title: str | None, limit:
 
         for i, (note_id, mid, flds_str) in enumerate(rows):
             parts = flds_str.split("\x1f")
-            spec = model_map.get(mid, {"word": 0, "phonetic": 1, "meaning": 2, "examples": [3, 4]})
+            spec = model_map.get(mid, {
+                "word": 0, "phonetic": 1, "primary_mean": [2],
+                "stars": [], "extra_mean": [], "examples": [3, 4],
+            })
 
             def get_part(idx: int) -> str:
                 return parts[idx] if 0 <= idx < len(parts) else ""
 
-            word_b = trunc_utf8(clean_html(get_part(spec["word"])), 128)
+            word_b = trunc_utf8(clean_html(get_part(spec["word"])), KANKI_WORD_MAX)  # type: ignore[arg-type]
             if not word_b:
                 continue
-            phon_b = trunc_utf8(clean_html(get_part(spec["phonetic"])), 160)
-            mean_b = trunc_utf8(clean_html(get_part(spec["meaning"])), 512)
-            ex_texts = [clean_html(get_part(idx)) for idx in spec["examples"] if clean_html(get_part(idx))]
-            ex_b = trunc_utf8("\n".join(ex_texts), 512)
+            phon_b = trunc_utf8(clean_html(get_part(spec["phonetic"])), KANKI_PHONETIC_MAX)  # type: ignore[arg-type]
+            mean_b = trunc_utf8(build_meaning_text(parts, spec), KANKI_MEANING_MAX)
+            ex_b = trunc_utf8(build_example_text(parts, spec["examples"]), KANKI_EXAMPLE_MAX)  # type: ignore[arg-type]
 
             sound_file = None
             for p in reversed(parts):
