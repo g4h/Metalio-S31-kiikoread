@@ -4,13 +4,13 @@ Publicly available kiikoread firmware sources adapted for **Metalio E-INK4 Plus 
 
 [简体中文](README.md) · [Web installer](https://kiikoread.com/?device=metalio#flash-action)
 
-## Fork Enhancements (v0.3.3-rc107-anki16)
+## Fork Enhancements (v0.3.3-rc107-anki19)
 
 Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
 
 - **Offline Anki Flashcards (`app_anki`)**:
   - Home dashboard entry card and deck selector scanning `/sdcard/anki` & `/sdcard` with quick-resume and per-deck learned/due counters.
-  - **FSRS-4.5** (default, configurable `85% / 90% / 95%` target retention) and classic **SM-2** schedulers, plus minute-level learning steps (`2m/15m`, `2m/8m/20m`, `5m/30m`, instant) with a 20-minute Learn Ahead window.
+  - **FSRS-4.5** (default, configurable `85% / 90% / 95%` target retention) and classic **SM-2** schedulers, plus minute-level learning steps (`2m/15m`, `2m/8m/20m`, `5m/30m`, instant) with a 30-minute Learn Ahead window, UTC+8 midnight daily rollover, an extra-study (+20 new cards) button on the completion screen, and distinct card-read retry handling.
   - Enlarged front-only word typography (`104px`, auto-fit), enlarged meaning/example typography with `4096`-byte meaning and `1024`-byte example support and automatic multi-page pagination (`52px` core meaning, `42px` dictionary/examples; swipe, tap, or key paging), an enlarged `72px` top-left back icon, and 4 separated Anki App-style rounded rating cards with interval previews above each button.
   - Offline 16 kHz IMA-ADPCM word audio playback via S31 UART1 + I2S0 + NS4150B PA, with side volume-key control, top-right volume button tap cycling in `20%` steps (`0%→20%→...→100%→0%`), and per-deck mute toggle.
   - Undo stack, learning statistics view (today's progress, mastery breakdown, 7-day forecast), and configurable bottom capacitive key modes (`Home/Paging` default vs `Answer + Again/Good/Easy` where Left=Again, Mid=Good, Right=Easy).
@@ -18,7 +18,7 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
 - **Reader Interaction, Touch & Power Improvements**:
   - 0ms center single-tap fullscreen toggle on text pages (keeping double-tap zoom on image pages), vertical swipe page turning in all tap modes, compact `%u/%u · %u%%` reader footer, and reading-line format restore.
   - FT6336U 20ms idle fallback polling, lift-only tap capture, widened bottom clamp, and full-width reader tap area.
-  - Four shutdown choices in Device Settings: immediate power-off, light sleep 10m -> power-off, light sleep 30m -> power-off, or never power-off.
+  - Four shutdown choices in Device Settings: immediate power-off, light sleep 10m -> power-off, light sleep 30m -> power-off, or never power-off; auto-lock options updated to `1m / 10m / 30m / Off`, plus fix for the home-screen minute clock tick overwriting the bottom-left Anki card.
   - Streamlined main Settings page (10 high-frequency rows on main page; remaining 12 low-frequency/maintenance options grouped under **Advanced & Maintenance**).
   - **Pure-Text Bookshelf**: Added a pure-text option under **Settings → Bookshelf Style** using the same 3×3 (9 books/page) dark-rail grid, replacing cover artwork with crisp text cards (title, author, reading progress, favorite badge) and skipping cover decoding.
 
@@ -26,11 +26,11 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
 
 > **Prerequisite**: Your device must already have a compatible **kiikoread Metalio S31 base** installed. If you are still on stock vendor firmware, install kiikoread first via the [official web installer](https://kiikoread.com/?device=metalio#flash-action) or a full 4-file serial flash — **never flash a single application `.bin` to `0x0`**.
 
-1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-0.3.3-rc107-anki16.bin` to `Metalio-S31-update.bin`).
+1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-0.3.3-rc107-anki19.bin` to `Metalio-S31-update.bin`).
 2. **Copy to TF card root**: Place `Metalio-S31-update.bin` in the root directory of your TF card (`/sdcard/Metalio-S31-update.bin`, not inside a subfolder).
 3. **Insert TF card**: Ensure sufficient battery (> 30% recommended) and insert the TF card into the device.
 4. **Open System Update**: On the device, go to **Settings → System Update → TF Card Update** (tap **Re-check TF card** if not detected immediately).
-5. **Confirm install**: Once the target version (e.g. `0.3.3-rc107-anki16`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
+5. **Confirm install**: Once the target version (e.g. `0.3.3-rc107-anki19`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
 6. **Wait for reboot**: Flashing takes a short while — **do not power off or remove the TF card** during flashing. The device reboots automatically into the updated OTA slot while preserving books, fonts, Anki progress (`.kprog`), and settings.
 
 ### Creating & Installing Anki Decks (.kanki)
