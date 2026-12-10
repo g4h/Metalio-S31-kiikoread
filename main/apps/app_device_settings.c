@@ -1427,8 +1427,8 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
     if (s_page == SETTINGS_AUTO_LOCK) {
         back_header(fb, "自动休眠锁屏");
         section(fb, 228, "无操作后自动锁屏");
-        const char *labels[] = {"1 分钟", "5 分钟", "10 分钟", "关闭"};
-        const uint8_t values[] = {1, 5, 10, 0};
+        const char *labels[] = {"1 分钟", "10 分钟", "30 分钟", "关闭"};
+        const uint8_t values[] = {1, 10, 30, 0};
         for (int i = 0; i < 4; ++i) {
             EpdRect box = {36, 272 + i * 112, 612, 92};
             bool active = app_settings_auto_lock_minutes() == values[i];
@@ -2518,7 +2518,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_page != SETTINGS_MAIN && y < 190) { s_page = s_sub_return_page; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_LOCK_PIN) return APP_REDRAW_NONE;
     if (s_page == SETTINGS_AUTO_LOCK) {
-        const uint8_t values[] = {1, 5, 10, 0};
+        const uint8_t values[] = {1, 10, 30, 0};
         for (int i = 0; i < 4; ++i) if (ui_rect_hit((EpdRect){36, 272 + i * 112, 612, 92}, ev->x0, y)) {
             app_settings_set_auto_lock_minutes(values[i]);
             return APP_REDRAW_PAGE;

@@ -706,8 +706,8 @@ uint32_t anki_srs_pick_next_timed(const anki_card_state_t *states, uint32_t coun
     idx = pick_review_or_new(states, count, today_day, today_new, today_rev, cfg, start, rand_seed);
     if (idx != UINT32_MAX) return idx;
 
-    /* 4. Learn Ahead: pull learning cards due within the next 20 minutes. */
-    return pick_earliest_learning(states, count, now_sec + 1200U, last_idx);
+    /* 4. Learn Ahead: pull learning cards due within the next 30 minutes (covers 5m/30m steps). */
+    return pick_earliest_learning(states, count, now_sec + 1800U, last_idx);
 }
 
 void anki_srs_counts_ex(const anki_card_state_t *states, uint32_t count,

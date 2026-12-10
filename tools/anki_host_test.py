@@ -217,6 +217,8 @@ int main(void) {
     assert(anki_srs_rate_timed(&sim, ANKI_RATE_AGAIN, 20001, now_s, &tcfg) == 5);
     assert(anki_srs_rate_timed(&sim, ANKI_RATE_HARD, 20001, now_s, &tcfg) == 18);
     assert(anki_srs_rate_timed(&sim, ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 30);
+    assert(sim.state == ANKI_LEARNING && sim.due_day == now_s + 1800U);
+    assert(anki_srs_pick_next_timed(&sim, 1, 20001, now_s, tcfg.daily_new_limit, 0, &tcfg, UINT32_MAX, 1) == 0);
     assert(anki_srs_rate_timed(&sim, ANKI_RATE_GOOD, 20001, now_s, &tcfg) == 0);
     assert(sim.state == ANKI_REVIEW && sim.interval_days == 1);
     tcfg.learn_preset = ANKI_LEARN_2_15;

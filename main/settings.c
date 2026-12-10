@@ -263,7 +263,10 @@ void app_settings_init(void) {
     raw = 0;
 
     raw = 0;
-    if (nvs_get_u8(h, NVS_KEY_AUTO_LOCK, &raw) == ESP_OK && (raw == 1 || raw == 5 || raw == 10)) s_auto_lock_minutes = raw;
+    if (nvs_get_u8(h, NVS_KEY_AUTO_LOCK, &raw) == ESP_OK) {
+        if (raw == 5) raw = 10;
+        if (raw == 1 || raw == 10 || raw == 30) s_auto_lock_minutes = raw;
+    }
     size_t value_len = sizeof(s_device_name);
     if (nvs_get_str(h, NVS_KEY_DEVICE_NAME, s_device_name, &value_len) != ESP_OK || !s_device_name[0])
 #if KIIKO_BOARD_METALIO47
@@ -546,7 +549,7 @@ void app_settings_set_main_refresh_mode(app_main_refresh_mode_t mode) {
 }
 uint8_t app_settings_auto_lock_minutes(void) { return s_auto_lock_minutes; }
 void app_settings_set_auto_lock_minutes(uint8_t minutes) {
-    if (minutes != 0 && minutes != 1 && minutes != 5 && minutes != 10) return;
+    if (minutes != 0 && minutes != 1 && minutes != 10 && minutes != 30) return;
     if (s_auto_lock_minutes == minutes) return;
     s_auto_lock_minutes = minutes;
     nvs_put_u8(NVS_KEY_AUTO_LOCK, minutes);
@@ -1165,7 +1168,7 @@ esp_err_t app_settings_backup_save(void) {
     strlcpy(backup.books_dir, s_books_dir, sizeof(backup.books_dir));
     strlcpy(backup.fonts_dir, s_fonts_dir, sizeof(backup.fonts_dir));
     backup_seal(&backup);
-    uint8_t idle_index = s_auto_lock_minutes == 1 ? 1 : s_auto_lock_minutes == 5 ? 2 : s_auto_lock_minutes == 10 ? 3 : 0;
+    uint8_t idle_index = s_auto_lock_minutes == 1 ? 1 : s_auto_lock_minutes == 10 ? 2 : s_auto_lock_minutes == 30 ? 3 : 0;
     uint8_t extension[7] = {s_book_indent, s_book_rule_offset, (s_staged_shutdown ? 1 : 0) | (idle_index << 1) | ((uint8_t)s_main_refresh << 3)};
     uint32_t extension_hash = backup_shutdown_checksum(&backup, s_book_indent,
                                                         s_book_rule_offset, extension[2]);
@@ -1423,7 +1426,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK) err = nvs_set_u8(h, NVS_KEY_HOLD_ACTION, hold.action);
     BACKUP_SET_U8(NVS_KEY_SLEEP, BK_SLEEP);
     if (err == ESP_OK) err = nvs_set_u8(h, NVS_KEY_SHUTDOWN_MODE, staged_shutdown & 1);
-    uint8_t idle_values[] = {0, 1, 5, 10};
+    uint8_t idle_values[] = {0, 1, 10, 30};
     uint8_t idle_minutes = idle_values[(staged_shutdown >> 1) & 3];
     if (err == ESP_OK) err = nvs_set_u8(h, NVS_KEY_AUTO_LOCK, idle_minutes);
     if (err == ESP_OK) err = nvs_set_u8(h, NVS_KEY_BLE_TURNER, (profile.home_full_refresh & 8) != 0);

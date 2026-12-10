@@ -90,6 +90,9 @@ static uint32_t s_next_rand_seed = 1;
 static bool s_revealed;
 static int s_answer_page;
 static int s_answer_pages = 1;
+static uint32_t s_extra_new_today;
+static uint32_t s_extra_rev_today;
+static bool s_card_read_error;
 
 static uint32_t s_prefetch_idx = UINT32_MAX;
 static anki_card_content_t s_prefetch_card;
@@ -111,7 +114,33 @@ static uint8_t s_undo_count;
 static uint32_t current_day(void) {
     time_t now = time(NULL);
     if (now < 1700000000) return 0;
-    return (uint32_t)(now / 86400);
+    return (uint32_t)((now + 8 * 3600) / 86400);
+}
+
+static anki_deck_config_t effective_cfg(void) {
+    anki_deck_config_t eff = s_cfg;
+    if (eff.daily_new_limit < 9999U) {
+        uint32_t lim = eff.daily_new_limit + s_extra_new_today;
+        eff.daily_new_limit = lim > 9999U ? 9999U : lim;
+    }
+    if (eff.daily_rev_limit < 9999U) {
+        uint32_t lim = eff.daily_rev_limit + s_extra_rev_today;
+        eff.daily_rev_limit = lim > 9999U ? 9999U : lim;
+    }
+    return eff;
+}
+
+static uint32_t count_remaining_new(void) {
+    if (!s_states) return 0;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < s_deck.hdr.card_count; ++i) {
+        if (s_states[i].state == ANKI_NEW) n++;
+    }
+    return n;
+}
+
+static EpdRect done_action_btn_rect(void) {
+    return (EpdRect){104, 676, 476, 84};
 }
 
 static uint32_t current_sec(void) {
@@ -253,6 +282,9 @@ static void close_study(void) {
     s_revealed = false;
     s_answer_page = 0;
     s_answer_pages = 1;
+    s_extra_new_today = 0;
+    s_extra_rev_today = 0;
+    s_card_read_error = false;
     s_cur_idx = UINT32_MAX;
     memset(&s_card, 0, sizeof(s_card));
 }
@@ -294,11 +326,20 @@ static void load_next_card(bool auto_play) {
     s_answer_pages = 1;
     s_cur_audio_idx = UINT32_MAX;
     s_cur_audio_len = 0;
+    s_card_read_error = false;
     s_pending_autoplay = auto_play;
-    s_today_day = current_day();
+    uint32_t day_now = current_day();
+    if (day_now != 0 && s_today_day != 0 && day_now != s_today_day) {
+        s_today_new = 0;
+        s_today_rev = 0;
+        s_extra_new_today = 0;
+        s_extra_rev_today = 0;
+    }
+    s_today_day = day_now;
+    anki_deck_config_t eff = effective_cfg();
     s_cur_idx = anki_srs_pick_next_timed(s_states, s_deck.hdr.card_count, s_today_day,
                                          current_sec(), s_today_new, s_today_rev,
-                                         &s_cfg, s_cur_idx, s_next_rand_seed);
+                                         &eff, s_cur_idx, s_next_rand_seed);
     s_next_rand_seed = advance_seed(s_next_rand_seed);
     if (s_cur_idx == UINT32_MAX) {
         invalidate_prefetch();
@@ -322,6 +363,7 @@ static void load_next_card(bool auto_play) {
     invalidate_prefetch();
     if (!anki_deck_read_card(&s_deck, s_cur_idx, &s_card)) {
         s_cur_idx = UINT32_MAX;
+        s_card_read_error = true;
         s_pending_autoplay = false;
         snprintf(s_message, sizeof(s_message), "读取词卡失败");
         return;
@@ -426,6 +468,9 @@ static bool open_deck(const char *path) {
                              s_today_day, &s_today_new, &s_today_rev);
     s_session_total = 0;
     s_session_pass = 0;
+    s_extra_new_today = 0;
+    s_extra_rev_today = 0;
+    s_card_read_error = false;
     s_next_rand_seed = (uint32_t)(time(NULL) ^ s_today_rev ^ s_deck.hdr.card_count ^ 0x9E3779B9U);
     if (s_next_rand_seed == 0) s_next_rand_seed = 1;
     reset_dirty_queue();
@@ -673,8 +718,9 @@ static void render_study(uint8_t *fb) {
     render_back_btn(fb);
 
     anki_counts_t cnt;
+    anki_deck_config_t eff = effective_cfg();
     anki_srs_counts_ex(s_states, s_deck.hdr.card_count, s_today_day,
-                       s_today_new, s_today_rev, &s_cfg, &cnt);
+                       s_today_new, s_today_rev, &eff, &cnt);
 
     char hdr_title[64];
     snprintf(hdr_title, sizeof(hdr_title), "%.*s", 31, s_deck.hdr.deck_name);
@@ -714,11 +760,37 @@ static void render_study(uint8_t *fb) {
     ui_hairline(fb, 216, 36, 612, UI_GRAY_LIGHT);
 
     if (s_cur_idx == UINT32_MAX) {
-        ui_text_vc(fb, 342, 520, 36, "今日复习已完成", EPD_DRAW_ALIGN_CENTER, false);
-        char done_sub[64];
-        snprintf(done_sub, sizeof(done_sub), "今日已复习 %lu 张卡片（新学 %lu）",
-                 (unsigned long)s_today_rev, (unsigned long)s_today_new);
-        ui_text_vc(fb, 342, 580, 24, done_sub, EPD_DRAW_ALIGN_CENTER, false);
+        if (s_card_read_error) {
+            ui_text_vc(fb, 342, 500, 36, "读取词卡失败", EPD_DRAW_ALIGN_CENTER, false);
+            ui_text_vc(fb, 342, 560, 24, "请检查 TF 卡连接后重试", EPD_DRAW_ALIGN_CENTER, false);
+            EpdRect retry_btn = done_action_btn_rect();
+            ui_fill_round_rect(fb, retry_btn, 18, UI_GRAY_BLACK);
+            ui_text_vc(fb, retry_btn.x + retry_btn.width / 2, retry_btn.y + retry_btn.height / 2,
+                       30, "重试读取", EPD_DRAW_ALIGN_CENTER, true);
+        } else {
+            ui_text_vc(fb, 342, 480, 36, "今日复习已完成", EPD_DRAW_ALIGN_CENTER, false);
+            char done_sub[64];
+            snprintf(done_sub, sizeof(done_sub), "今日已复习 %lu 张卡片（新学 %lu）",
+                     (unsigned long)s_today_rev, (unsigned long)s_today_new);
+            ui_text_vc(fb, 342, 540, 24, done_sub, EPD_DRAW_ALIGN_CENTER, false);
+            uint32_t rem_new = count_remaining_new();
+            if (rem_new > 0) {
+                char rem_line[80];
+                if (eff.daily_new_limit >= 9999U) {
+                    snprintf(rem_line, sizeof(rem_line), "词库还有 %lu 个未学新词",
+                             (unsigned long)rem_new);
+                } else {
+                    snprintf(rem_line, sizeof(rem_line), "词库还有 %lu 个未学新词（今日上限 %lu）",
+                             (unsigned long)rem_new, (unsigned long)eff.daily_new_limit);
+                }
+                ui_text_vc(fb, 342, 600, 22, rem_line, EPD_DRAW_ALIGN_CENTER, false);
+                EpdRect extra_btn = done_action_btn_rect();
+                ui_fill_round_rect(fb, extra_btn, 18, UI_GRAY_BLACK);
+                ui_text_vc(fb, extra_btn.x + extra_btn.width / 2,
+                           extra_btn.y + extra_btn.height / 2,
+                           30, "继续加学 20 词", EPD_DRAW_ALIGN_CENTER, true);
+            }
+        }
         ui_draw_button(fb, ui_bar_rect(0, 1), "返回词库列表", false);
         return;
     }
@@ -1078,8 +1150,9 @@ static uint32_t predict_next_card_idx(void) {
     (void)anki_srs_rate_timed(&s_states[s_cur_idx], ANKI_RATE_GOOD, s_today_day, now_s, &s_cfg);
     uint32_t sim_new = s_today_new + (saved.state == ANKI_NEW ? 1U : 0U);
     uint32_t sim_rev = s_today_rev + 1U;
+    anki_deck_config_t eff = effective_cfg();
     uint32_t cand = anki_srs_pick_next_timed(s_states, s_deck.hdr.card_count, s_today_day,
-                                             now_s, sim_new, sim_rev, &s_cfg,
+                                             now_s, sim_new, sim_rev, &eff,
                                              s_cur_idx, s_next_rand_seed);
     s_states[s_cur_idx] = saved;
     return (cand == s_cur_idx) ? UINT32_MAX : cand;
@@ -1320,6 +1393,19 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
 
     if (s_cur_idx == UINT32_MAX) {
+        if (ui_rect_hit(done_action_btn_rect(), ev->x0, ev->y0)) {
+            if (s_card_read_error) {
+                load_next_card(s_cfg.auto_play != 0 && s_cfg.muted == 0);
+                return APP_REDRAW_PAGE;
+            }
+            if (count_remaining_new() > 0) {
+                s_extra_new_today += 20U;
+                s_extra_rev_today += 50U;
+                invalidate_prefetch();
+                load_next_card(s_cfg.auto_play != 0 && s_cfg.muted == 0);
+                return APP_REDRAW_PAGE;
+            }
+        }
         if (ui_rect_hit(ui_bar_rect(0, 1), ev->x0, ev->y0)) {
             close_study();
             scan_decks();
