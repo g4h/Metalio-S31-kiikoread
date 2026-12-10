@@ -214,8 +214,37 @@ static void enqueue_dirty(uint32_t card_idx) {
     s_dirty_count++;
 }
 
+static void deck_suspend_fp(void) {
+    if (s_deck.fp) {
+        fclose(s_deck.fp);
+        s_deck.fp = NULL;
+    }
+}
+
+static bool deck_reopen_fp(void) {
+    deck_suspend_fp();
+    if (!s_deck_open || !s_active_path[0]) return false;
+    s_deck.fp = fopen(s_active_path, "rb");
+    return s_deck.fp != NULL;
+}
+
+static bool deck_read_card_safe(uint32_t index, anki_card_content_t *out) {
+    if (!s_deck.fp && !deck_reopen_fp()) return false;
+    if (anki_deck_read_card(&s_deck, index, out)) return true;
+    if (!deck_reopen_fp()) return false;
+    return anki_deck_read_card(&s_deck, index, out);
+}
+
+static bool deck_read_audio_safe(uint32_t audio_off, uint32_t audio_len,
+                                 uint8_t *buf, size_t cap) {
+    if (!s_deck.fp && !deck_reopen_fp()) return false;
+    if (anki_deck_read_audio(&s_deck, audio_off, audio_len, buf, cap)) return true;
+    if (!deck_reopen_fp()) return false;
+    return anki_deck_read_audio(&s_deck, audio_off, audio_len, buf, cap);
+}
+
 static void flush_progress(void) {
-    if (!s_deck_open || !s_states || !s_deck.fp) return;
+    if (!s_deck_open || !s_states || !s_progress_path[0]) return;
     if (s_dirty_count == 0 && !s_dirty_overflow) return;
     if (s_dirty_overflow || s_dirty_count > 8) {
         if (anki_progress_save(s_progress_path, s_states, s_deck.hdr.card_count,
@@ -304,7 +333,7 @@ static void play_current_audio(void) {
         s_audio_buf = heap_caps_malloc(ANKI_AUDIO_BUF_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!s_audio_buf) return;
     }
-    if (anki_deck_read_audio(&s_deck, s_card.audio_off, s_card.audio_len,
+    if (deck_read_audio_safe(s_card.audio_off, s_card.audio_len,
                              s_audio_buf, ANKI_AUDIO_BUF_MAX)) {
         s_cur_audio_idx = s_cur_idx;
         s_cur_audio_len = s_card.audio_len;
@@ -361,7 +390,7 @@ static void load_next_card(bool auto_play) {
         return;
     }
     invalidate_prefetch();
-    if (!anki_deck_read_card(&s_deck, s_cur_idx, &s_card)) {
+    if (!deck_read_card_safe(s_cur_idx, &s_card)) {
         s_cur_idx = UINT32_MAX;
         s_card_read_error = true;
         s_pending_autoplay = false;
@@ -1077,12 +1106,14 @@ static app_redraw_t undo_last_rating(void) {
     s_cur_audio_len = 0;
     s_pending_autoplay = false;
     s_cur_idx = u.card_idx;
-    if (!anki_deck_read_card(&s_deck, s_cur_idx, &s_card)) {
+    if (!deck_read_card_safe(s_cur_idx, &s_card)) {
         s_cur_idx = UINT32_MAX;
+        s_card_read_error = true;
         s_revealed = false;
         snprintf(s_message, sizeof(s_message), "读取词卡失败");
         return APP_REDRAW_PAGE;
     }
+    s_card_read_error = false;
     s_revealed = true;
     s_answer_page = 0;
     s_answer_pages = 1;
@@ -1160,7 +1191,7 @@ static uint32_t predict_next_card_idx(void) {
 
 static app_redraw_t on_tick(app_ctx_t *ctx) {
     (void)ctx;
-    if (!s_deck_open || !s_states || !s_deck.fp) return APP_REDRAW_NONE;
+    if (!s_deck_open || !s_states) return APP_REDRAW_NONE;
 
     if (s_view == ANKI_VIEW_STUDY && s_pending_autoplay) {
         s_pending_autoplay = false;
@@ -1186,7 +1217,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         s_prefetch_tried = true;
         uint32_t cand = predict_next_card_idx();
         if (cand != UINT32_MAX && cand != s_prefetch_idx) {
-            if (anki_deck_read_card(&s_deck, cand, &s_prefetch_card)) {
+            if (deck_read_card_safe(cand, &s_prefetch_card)) {
                 s_prefetch_idx = cand;
                 s_prefetch_audio_ready = false;
                 s_prefetch_audio_len = 0;
@@ -1197,7 +1228,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
                                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
                     }
                     if (s_prefetch_audio_buf &&
-                        anki_deck_read_audio(&s_deck, s_prefetch_card.audio_off,
+                        deck_read_audio_safe(s_prefetch_card.audio_off,
                                              s_prefetch_card.audio_len,
                                              s_prefetch_audio_buf, ANKI_AUDIO_BUF_MAX)) {
                         s_prefetch_audio_len = s_prefetch_card.audio_len;
@@ -1237,6 +1268,7 @@ static void on_media_lost(app_ctx_t *ctx) {
 static void on_media_ready(app_ctx_t *ctx) {
     (void)ctx;
     if (!s_deck_open) scan_decks();
+    else if (!s_deck.fp) (void)deck_reopen_fp();
 }
 
 static void on_before_lock(app_ctx_t *ctx) {
@@ -1245,6 +1277,7 @@ static void on_before_lock(app_ctx_t *ctx) {
     metalio_audio_release();
 #endif
     flush_progress();
+    deck_suspend_fp();
 }
 
 static app_redraw_t return_to_study_from_subview(void) {
