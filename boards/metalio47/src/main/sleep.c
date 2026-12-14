@@ -211,6 +211,324 @@ static EpdiyHighlevelState *s_lock_hint_hl;
 static EpdiyHighlevelState *s_boot_lock_hl;
 static bool s_boot_lock_active, s_boot_lock_known, s_boot_lock_draw;
 
+static EpdRect lock_clamp_rect(int x, int y, int w, int h, int max_w, int max_h) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > max_w) w = max_w - x;
+    if (y + h > max_h) h = max_h - y;
+    if (w < 0) w = 0;
+    if (h < 0) h = 0;
+    return (EpdRect){x, y, w, h};
+}
+
+static EpdiyHighlevelState *s_lock_clock_hl;
+static int64_t s_lock_clock_minute = -1;
+static int64_t s_lock_clock_day = -1;
+static int s_lock_clock_bat = -2;
+
+static bool lock_clock_local_tm(struct tm *out, int64_t *minute_out, int64_t *day_out) {
+    time_t now = time(NULL);
+    if (now < 1700000000) return false;
+    time_t local = now + 8 * 3600;
+    if (out) gmtime_r(&local, out);
+    if (minute_out) *minute_out = (int64_t)local / 60;
+    if (day_out) *day_out = (int64_t)local / 86400;
+    return true;
+}
+
+static bool lock_clock_active(void) {
+    return app_settings_lock_style() == 4 && s_lock_clock_hl != NULL && time(NULL) >= 1700000000;
+}
+
+static int lock_land_w(void) { return epd_rotated_display_height(); }
+static int lock_land_h(void) { return epd_rotated_display_width(); }
+
+static EpdRect lock_land_rect(int lx, int ly, int lw, int lh) {
+    int pw = epd_rotated_display_width(), ph = epd_rotated_display_height();
+    return lock_clamp_rect(pw - (ly + lh), lx, lh, lw, pw, ph);
+}
+
+static void lock_land_fill_rect(uint8_t *fb, int lx, int ly, int lw, int lh, uint8_t gray) {
+    EpdRect r = lock_land_rect(lx, ly, lw, lh);
+    if (r.width > 0 && r.height > 0) ui_fill_rect_fast(r, gray, fb);
+}
+
+static void lock_land_fill_round_rect(uint8_t *fb, int lx, int ly, int lw, int lh, int radius, uint8_t gray) {
+    EpdRect r = lock_land_rect(lx, ly, lw, lh);
+    if (r.width > 0 && r.height > 0) ui_fill_round_rect(fb, r, radius, gray);
+}
+
+static void draw_clock_digit(uint8_t *fb, int x, int y, int w, int h, int t, int ch) {
+    static const uint8_t k_seg[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
+    uint8_t mask = (ch >= '0' && ch <= '9') ? k_seg[ch - '0'] : (ch == '-' ? 0x40 : 0);
+    int half = h / 2;
+    int r = t / 2;
+    int hlen = w - t;
+    int vtop = half - t / 2;
+    int vbot = h - half - t / 2;
+    if (mask & 0x01) lock_land_fill_round_rect(fb, x + r, y, hlen, t, r, UI_GRAY_BLACK);
+    if (mask & 0x02) lock_land_fill_round_rect(fb, x + w - t, y + r, t, vtop, r, UI_GRAY_BLACK);
+    if (mask & 0x04) lock_land_fill_round_rect(fb, x + w - t, y + half, t, vbot, r, UI_GRAY_BLACK);
+    if (mask & 0x08) lock_land_fill_round_rect(fb, x + r, y + h - t, hlen, t, r, UI_GRAY_BLACK);
+    if (mask & 0x10) lock_land_fill_round_rect(fb, x, y + half, t, vbot, r, UI_GRAY_BLACK);
+    if (mask & 0x20) lock_land_fill_round_rect(fb, x, y + r, t, vtop, r, UI_GRAY_BLACK);
+    if (mask & 0x40) lock_land_fill_round_rect(fb, x + r, y + half - t / 2, hlen, t, r, UI_GRAY_BLACK);
+}
+
+static const uint8_t *clock_mini_glyph(char ch) {
+    static const uint8_t k_space[5] = {0x00,0x00,0x00,0x00,0x00};
+    static const uint8_t k_dash[5]  = {0x08,0x08,0x08,0x08,0x08};
+    static const uint8_t k_pct[5]   = {0x23,0x13,0x08,0x64,0x62};
+    static const uint8_t k_digits[10][5] = {
+        {0x3E,0x51,0x49,0x45,0x3E}, {0x00,0x42,0x7F,0x40,0x00},
+        {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4B,0x31},
+        {0x18,0x14,0x12,0x7F,0x10}, {0x27,0x45,0x45,0x45,0x39},
+        {0x3C,0x4A,0x49,0x49,0x30}, {0x01,0x71,0x09,0x05,0x03},
+        {0x36,0x49,0x49,0x49,0x36}, {0x06,0x49,0x49,0x29,0x1E},
+    };
+    static const struct { char c; uint8_t g[5]; } k_alpha[] = {
+        {'E', {0x7F,0x49,0x49,0x49,0x41}}, {'I', {0x00,0x41,0x7F,0x41,0x00}},
+        {'M', {0x7F,0x02,0x0C,0x02,0x7F}}, {'N', {0x7F,0x04,0x08,0x10,0x7F}},
+        {'O', {0x3E,0x41,0x41,0x41,0x3E}}, {'S', {0x46,0x49,0x49,0x49,0x31}},
+        {'T', {0x01,0x01,0x7F,0x01,0x01}},
+    };
+    if (ch >= '0' && ch <= '9') return k_digits[ch - '0'];
+    if (ch == '-') return k_dash;
+    if (ch == '%') return k_pct;
+    for (unsigned i = 0; i < sizeof(k_alpha) / sizeof(k_alpha[0]); ++i) {
+        if (k_alpha[i].c == ch) return k_alpha[i].g;
+    }
+    return k_space;
+}
+
+static void draw_clock_mini_text(uint8_t *fb, int x, int y, int scale, const char *text, uint8_t gray) {
+    int len = (int)strlen(text);
+    int adv = 6 * scale;
+    for (int i = 0; i < len; ++i) {
+        const uint8_t *g = clock_mini_glyph(text[i]);
+        for (int col = 0; col < 5; ++col) {
+            uint8_t bits = g[col];
+            for (int row = 0; row < 7; ++row) {
+                if (bits & (1u << row)) {
+                    lock_land_fill_rect(fb, x + col * scale, y + row * scale, scale, scale, gray);
+                }
+            }
+        }
+        x += adv;
+    }
+}
+
+static void draw_clock_hanzi(uint8_t *fb, int lx, int ly, int scale, int idx, uint8_t gray) {
+    // 16x16 bitmap glyphs (zero-SD, light-sleep safe):
+    // 0:星 1:期 2:日 3:一 4:二 5:三 6:四 7:五 8:六 9:阅 10:读 11:时 12:分
+    static const uint16_t k_clock_hanzi[13][16] = {
+        {0x1FF8,0x1008,0x1FF8,0x1008,0x1FF8,0x0000,0x1100,0x1100,0x3FF8,0x4100,0x0100,0x1FF0,0x0100,0x0100,0x7FFC,0x0000},
+        {0x2200,0x223E,0x7FA2,0x2222,0x3E22,0x223E,0x3E22,0x2222,0x3E3E,0x2222,0x2222,0x7FA2,0x2222,0x4122,0x814E,0x0000},
+        {0x0000,0x1FF8,0x1008,0x1008,0x1008,0x1008,0x1008,0x1FF8,0x1008,0x1008,0x1008,0x1008,0x1008,0x1FF8,0x1008,0x0000},
+        {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x7FFE,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000},
+        {0x0000,0x0000,0x0000,0x0000,0x1FF8,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x7FFE,0x0000,0x0000,0x0000,0x0000},
+        {0x0000,0x0000,0x0000,0x3FFC,0x0000,0x0000,0x0000,0x1FF8,0x0000,0x0000,0x0000,0x0000,0x7FFE,0x0000,0x0000,0x0000},
+        {0x0000,0x0000,0x7FFE,0x4422,0x4422,0x4422,0x4422,0x4822,0x483A,0x5002,0x6002,0x4002,0x7FFE,0x4002,0x0000,0x0000},
+        {0x0000,0x3FFC,0x0100,0x0100,0x0200,0x0200,0x1FF0,0x0210,0x0410,0x0410,0x0410,0x0810,0x0810,0x7FFE,0x0000,0x0000},
+        {0x0000,0x0100,0x0080,0x0000,0x7FFE,0x0000,0x0000,0x0810,0x0808,0x1008,0x1004,0x2004,0x4002,0x4002,0x0000,0x0000},
+        {0x1000,0x09FC,0x4002,0x4422,0x4242,0x4FF2,0x4812,0x4FF2,0x4242,0x4242,0x4442,0x484A,0x503A,0x4006,0x4002,0x0000},
+        {0x2020,0x1020,0x03FE,0x0020,0x73FC,0x1002,0x1090,0x1048,0x13FE,0x1020,0x1440,0x1850,0x1088,0x0104,0x0202,0x0000},
+        {0x0010,0x0010,0x7C10,0x4410,0x45FE,0x4410,0x4410,0x7C10,0x4490,0x4450,0x4410,0x4410,0x7C10,0x4450,0x0020,0x0000},
+        {0x0000,0x0820,0x0810,0x1010,0x2008,0x4004,0x8002,0x1FF0,0x0210,0x0210,0x0410,0x0810,0x1010,0x2050,0x0020,0x0000},
+    };
+    if (idx < 0 || idx >= 13) return;
+    for (int row = 0; row < 16; ++row) {
+        uint16_t bits = k_clock_hanzi[idx][row];
+        for (int col = 0; col < 16; ++col) {
+            if (bits & (0x8000u >> col)) {
+                lock_land_fill_rect(fb, lx + col * scale, ly + row * scale, scale, scale, gray);
+            }
+        }
+    }
+}
+
+static void lock_clock_metrics(int *w_out, int *h_out, int *dw, int *dh, int *t, int *gap, int *cw, int *x0, int *y0) {
+    int lw = lock_land_w(), lh = lock_land_h();
+    int d_w = (lw >= 1000) ? 216 : 132;
+    int d_h = (lw >= 1000) ? 340 : 216;
+    int d_t = (lw >= 1000) ? 34 : 22;
+    int d_g = (lw >= 1000) ? 32 : 20;
+    int d_c = (lw >= 1000) ? 64 : 40;
+    int total_w = 4 * d_w + 4 * d_g + d_c;
+    if (w_out) *w_out = lw;
+    if (h_out) *h_out = lh;
+    if (dw) *dw = d_w;
+    if (dh) *dh = d_h;
+    if (t) *t = d_t;
+    if (gap) *gap = d_g;
+    if (cw) *cw = d_c;
+    if (x0) *x0 = (lw - total_w) / 2;
+    if (y0) *y0 = (lw >= 1000) ? 136 : (lh / 2 - d_h / 2 - 36);
+}
+
+static EpdRect lock_clock_time_rect(void) {
+    int lw, lh, dw, dh, t, gap, cw, x0, y0;
+    lock_clock_metrics(&lw, &lh, &dw, &dh, &t, &gap, &cw, &x0, &y0);
+    int total_w = 4 * dw + 4 * gap + cw;
+    return lock_land_rect(x0 - 16, y0 - 16, total_w + 32, dh + 32);
+}
+
+static EpdRect lock_clock_date_rect(void) {
+    int lw, lh, dw, dh, t, gap, cw, x0, y0;
+    lock_clock_metrics(&lw, &lh, &dw, &dh, &t, &gap, &cw, &x0, &y0);
+    return lock_land_rect((lw - 540) / 2, y0 + dh + 44, 540, 56);
+}
+
+static EpdRect lock_clock_bat_rect(void) {
+    int lw = lock_land_w();
+    return lock_land_rect(lw - 210, 20, 194, 42);
+}
+
+static void draw_lock_clock_time(uint8_t *fb, bool valid, int hour, int min) {
+    int lw, lh, dw, dh, t, gap, cw, x0, y0;
+    lock_clock_metrics(&lw, &lh, &dw, &dh, &t, &gap, &cw, &x0, &y0);
+    ui_fill_rect_fast(lock_clock_time_rect(), UI_GRAY_WHITE, fb);
+    char d[4] = {'-', '-', '-', '-'};
+    if (valid) {
+        d[0] = (char)('0' + (hour / 10) % 10);
+        d[1] = (char)('0' + (hour % 10));
+        d[2] = (char)('0' + (min / 10) % 10);
+        d[3] = (char)('0' + (min % 10));
+    }
+    int x = x0;
+    draw_clock_digit(fb, x, y0, dw, dh, t, d[0]); x += dw + gap;
+    draw_clock_digit(fb, x, y0, dw, dh, t, d[1]); x += dw + gap;
+    int dot_r = t / 2;
+    int dot_x = x + (cw - t) / 2;
+    lock_land_fill_round_rect(fb, dot_x, y0 + dh / 3 - dot_r, t, t, dot_r, UI_GRAY_BLACK);
+    lock_land_fill_round_rect(fb, dot_x, y0 + (dh * 2) / 3 - dot_r, t, t, dot_r, UI_GRAY_BLACK);
+    x += cw + gap;
+    draw_clock_digit(fb, x, y0, dw, dh, t, d[2]); x += dw + gap;
+    draw_clock_digit(fb, x, y0, dw, dh, t, d[3]);
+}
+
+static void draw_lock_clock_date(uint8_t *fb, bool valid, const struct tm *tm_now) {
+    static const uint8_t k_wday_idx[7] = {2, 3, 4, 5, 6, 7, 8};
+    int lw, lh, dw, dh, t, gap, cw, x0, y0;
+    lock_clock_metrics(&lw, &lh, &dw, &dh, &t, &gap, &cw, &x0, &y0);
+    ui_fill_rect_fast(lock_clock_date_rect(), UI_GRAY_WHITE, fb);
+    int ly = y0 + dh + 54;
+    if (valid && tm_now) {
+        char date_str[40];
+        snprintf(date_str, sizeof(date_str), "%04d-%02d-%02d",
+                 tm_now->tm_year + 1900, tm_now->tm_mon + 1, tm_now->tm_mday);
+        int date_w = 10 * (6 * 5) - 5; // 295px
+        int wday_w = 2 * 36 + 32;      // 104px (3 chars @ 32px, pitch 36px)
+        int total_w = date_w + 36 + wday_w;
+        int sx = (lw - total_w) / 2;
+        draw_clock_mini_text(fb, sx, ly, 5, date_str, 0x30);
+        int wx = sx + date_w + 36;
+        int wd = (tm_now->tm_wday >= 0 && tm_now->tm_wday < 7) ? tm_now->tm_wday : 0;
+        draw_clock_hanzi(fb, wx, ly + 2, 2, 0, 0x30);
+        draw_clock_hanzi(fb, wx + 36, ly + 2, 2, 1, 0x30);
+        draw_clock_hanzi(fb, wx + 72, ly + 2, 2, k_wday_idx[wd], 0x30);
+    } else {
+        const char *msg = "TIME NOT SET";
+        int msg_w = (int)strlen(msg) * (6 * 4) - 4;
+        draw_clock_mini_text(fb, (lw - msg_w) / 2, ly + 4, 4, msg, 0x30);
+    }
+}
+
+static void draw_lock_clock_battery(uint8_t *fb, int pct) {
+    int lw = lock_land_w();
+    ui_fill_rect_fast(lock_clock_bat_rect(), UI_GRAY_WHITE, fb);
+    int bx = lw - 196, by = 29, bw = 44, bh = 22;
+    lock_land_fill_rect(fb, bx, by, bw, 3, 0x30);
+    lock_land_fill_rect(fb, bx, by + bh - 3, bw, 3, 0x30);
+    lock_land_fill_rect(fb, bx, by, 3, bh, 0x30);
+    lock_land_fill_rect(fb, bx + bw - 3, by, 3, bh, 0x30);
+    lock_land_fill_rect(fb, bx + bw, by + 6, 4, 10, 0x30);
+    if (pct >= 0) {
+        int clamped = pct > 100 ? 100 : pct;
+        int inner_w = ((bw - 10) * clamped + 50) / 100;
+        if (inner_w > 0) lock_land_fill_rect(fb, bx + 5, by + 5, inner_w, bh - 10, 0x30);
+    }
+    char text[12];
+    if (pct >= 0) snprintf(text, sizeof(text), "%d%%", pct > 100 ? 100 : pct);
+    else snprintf(text, sizeof(text), "--%%");
+    draw_clock_mini_text(fb, lw - 140, 30, 3, text, 0x30);
+}
+
+static void draw_lock_clock_reading_total(uint8_t *fb, uint64_t total_sec) {
+    draw_clock_hanzi(fb, 28, 24, 2, 9, 0x30);
+    draw_clock_hanzi(fb, 64, 24, 2, 10, 0x30);
+    uint64_t total_min = total_sec / 60;
+    uint64_t hours = total_min / 60;
+    uint64_t mins = total_min % 60;
+    int x = 108;
+    if (hours > 0) {
+        char hbuf[24];
+        snprintf(hbuf, sizeof(hbuf), "%llu", (unsigned long long)hours);
+        draw_clock_mini_text(fb, x, 30, 3, hbuf, 0x30);
+        x += (int)strlen(hbuf) * 18 + 2;
+        draw_clock_hanzi(fb, x, 24, 2, 11, 0x30);
+        x += 36;
+    }
+    char mbuf[24];
+    snprintf(mbuf, sizeof(mbuf), "%llu", (unsigned long long)mins);
+    draw_clock_mini_text(fb, x, 30, 3, mbuf, 0x30);
+    x += (int)strlen(mbuf) * 18 + 2;
+    draw_clock_hanzi(fb, x, 24, 2, 12, 0x30);
+}
+
+static bool draw_lock_clock_full(uint8_t *fb) {
+    int lw, lh, dw, dh, t, gap, cw, x0, y0;
+    lock_clock_metrics(&lw, &lh, &dw, &dh, &t, &gap, &cw, &x0, &y0);
+    ui_fill_rect_fast((EpdRect){0, 0, epd_rotated_display_width(), epd_rotated_display_height()}, UI_GRAY_WHITE, fb);
+    int line_w = (lw >= 840) ? 760 : (lw - 80);
+    lock_land_fill_rect(fb, (lw - line_w) / 2, y0 - 38, line_w, 2, 0xB0);
+    lock_land_fill_rect(fb, (lw - line_w) / 2, y0 + dh + 114, line_w, 2, 0xB0);
+    struct tm tm_now = {0};
+    int64_t min_val = -1, day_val = -1;
+    bool valid = lock_clock_local_tm(&tm_now, &min_val, &day_val);
+    int bat = pmu_battery_percent(read_pico_pmu_get());
+    draw_lock_clock_time(fb, valid, tm_now.tm_hour, tm_now.tm_min);
+    draw_lock_clock_date(fb, valid, &tm_now);
+    draw_lock_clock_battery(fb, bat);
+    draw_lock_clock_reading_total(fb, book_ticket_total_seconds());
+    s_lock_clock_minute = valid ? min_val : -1;
+    s_lock_clock_day = valid ? day_val : -1;
+    s_lock_clock_bat = bat;
+    return true;
+}
+
+static bool lock_clock_present_delta(EpdiyHighlevelState *hl) {
+    if (!hl || app_settings_lock_style() != 4) return false;
+    struct tm tm_now = {0};
+    int64_t min_val = -1, day_val = -1;
+    if (!lock_clock_local_tm(&tm_now, &min_val, &day_val) || min_val == s_lock_clock_minute) return false;
+    uint8_t *fb = epd_hl_get_framebuffer(hl);
+    if (!fb) return false;
+    draw_lock_clock_time(fb, true, tm_now.tm_hour, tm_now.tm_min);
+    EpdRect dirty = lock_clock_time_rect();
+    bool day_changed = day_val != s_lock_clock_day;
+    if (day_changed) {
+        draw_lock_clock_date(fb, true, &tm_now);
+        dirty = ui_rect_union(dirty, lock_clock_date_rect());
+    }
+    int bat = pmu_battery_percent(read_pico_pmu_get());
+    if (bat != s_lock_clock_bat) {
+        draw_lock_clock_battery(fb, bat);
+        dirty = ui_rect_union(dirty, lock_clock_bat_rect());
+    }
+    bool settle = (tm_now.tm_min % 30 == 0) || day_changed;
+    enum EpdDrawError err = settle
+        ? update_display_area_full_with(hl, &E0470_WAVEFORM, MODE_GL16, dirty)
+        : update_display_area_diff_with(hl, &E0470_FOLLOW_WAVEFORM, MODE_DU, dirty);
+    guard_draw_result(hl, err);
+    if (err == EPD_DRAW_SUCCESS) {
+        s_lock_clock_minute = min_val;
+        s_lock_clock_day = day_val;
+        s_lock_clock_bat = bat;
+    }
+    return true;
+}
+
 static enum EpdDrawError lock_present_art(EpdiyHighlevelState *hl,uint8_t style) {
     if (style == 1) {
         // 壁纸直接从真实旧帧走一轮完整GC48，避免先白屏再输出；不继承文件/设置页的黑白策略。
@@ -242,7 +560,7 @@ static void lock_resume_service(void) {
         if(style==3)return;
         epd_hl_set_all_white(hl);
         app_lock_font_t saved;app_font_begin_lock(&saved);
-        bool drawn=style==0?book_ticket_draw(fb,false):style==2?book_lock_collage_prepare(fb):draw_wallpaper(fb);
+        bool drawn=style==0?book_ticket_draw(fb,false):style==2?book_lock_collage_prepare(fb):style==4?draw_lock_clock_full(fb):draw_wallpaper(fb);
         app_font_end_lock(&saved);
         if(!drawn)return;
     }
@@ -336,6 +654,14 @@ static void lock_hint_service(void) {
     if(s_lock_hint.until && now>=s_lock_hint.until)lock_hint_finish(true);
 }
 
+static void lock_clock_service(void) {
+    if (s_lock_hint.pending_at || s_lock_hint.until || !lock_clock_active()) return;
+    int64_t min_val = -1;
+    if (!lock_clock_local_tm(NULL, &min_val, NULL) || min_val == s_lock_clock_minute) return;
+    epd_poweron();
+    (void)lock_clock_present_delta(s_lock_clock_hl);
+    epd_poweroff();
+}
 
 static void lock_hint_begin(EpdiyHighlevelState *hl) {
     s_lock_hint_hl=s_boot_lock_active&&!s_boot_lock_known?NULL:hl;
@@ -385,6 +711,7 @@ app_wake_source_t app_light_sleep_wait_timed(sc7a20h_handle_t acc,uint32_t timeo
         lock_resume_io_service();
         lock_resume_service();
         lock_hint_service();
+        lock_clock_service();
         if (!s_lock_hint.pending_at && !s_lock_hint.until && s_lock_sleep_touch && !pickup && !usb) {
             if(off_at && esp_timer_get_time()>=off_retry_at && s_lock_deep_ready) {
                 if(s_lock_frame_cached && !lock_pin_enabled() && !frame_marked && !frame_mark_attempted) {
@@ -490,7 +817,14 @@ static bool lock_prepare_key_wake(void) {
 static uint64_t lock_light_sleep_slice_us(int64_t wake_by) {
     int64_t remaining=wake_by?wake_by-esp_timer_get_time():INT64_C(60000000);
     if(remaining<1) return 1;
-    return remaining<INT64_C(60000000)?(uint64_t)remaining:UINT64_C(60000000);
+    int64_t slice=remaining<INT64_C(60000000)?remaining:INT64_C(60000000);
+    if(lock_clock_active()) {
+        int64_t secs_left=60-((int64_t)(time(NULL)+8*3600)%60);
+        if(secs_left<=0||secs_left>60) secs_left=60;
+        int64_t clock_slice=secs_left*INT64_C(1000000)+INT64_C(150000);
+        if(clock_slice<slice) slice=clock_slice;
+    }
+    return slice<1?1:(uint64_t)slice;
 }
 // TF/字体已同步关闭且电源轨仍停放时直接断电，不先恢复LCD/TF/前光。
 // With media already closed/synced and rails parked, power off without reviving LCD/SD/light.
@@ -571,6 +905,25 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
             if(metalio_usb_blocks_sleep() || read_pico_ioe_int_level()==0) break;
             vTaskDelay(pdMS_TO_TICKS(30));
             if(read_pico_ioe_int_level()==0) break;
+            if(lock_clock_active()&&(!wake_by||esp_timer_get_time()<wake_by)) {
+                int64_t min_now=-1;
+                if(lock_clock_local_tm(NULL,&min_now,NULL)&&min_now!=s_lock_clock_minute) {
+                    metalio_release_light_sleep_pins();
+                    if(metalio_sleep_restore_rails(saved_rails)==ESP_OK) {
+                        metalio_frontlight(0,50);
+                        read_pico_epd_restore_lcd();
+                        epd_poweron();
+                        (void)lock_clock_present_delta(s_lock_clock_hl);
+                        epd_poweroff();
+                        vTaskDelay(pdMS_TO_TICKS(120));
+                        epd_lcd_deinit();
+                    }
+                    metalio_prepare_light_sleep_pins();
+                    (void)metalio_sleep_cut_rails(&saved_rails);
+                    (void)metalio_hold_for_light_sleep();
+                    if(metalio_usb_blocks_sleep()||read_pico_ioe_int_level()==0) break;
+                }
+            }
             err=esp_sleep_enable_timer_wakeup(lock_light_sleep_slice_us(wake_by));
             if(err!=ESP_OK) break;
         }
@@ -882,7 +1235,8 @@ void enter_lock_and_sleep(
     bool lock_drawn = ticket
         ? book_ticket_draw(framebuffer, reader_background)
         : lock_style == 2 ? book_lock_collage_prepare(framebuffer) :
-          lock_style == 3 ? book_lock_bookmark_draw(framebuffer,app_settings_bookmark_path()) : draw_wallpaper(framebuffer);
+          lock_style == 3 ? book_lock_bookmark_draw(framebuffer,app_settings_bookmark_path()) :
+          lock_style == 4 ? draw_lock_clock_full(framebuffer) : draw_wallpaper(framebuffer);
     if (!lock_drawn) {
         ui_lock_fallback_draw(framebuffer);
     }
@@ -922,6 +1276,7 @@ void enter_lock_and_sleep(
     ESP_LOGI(TAG, "lock LIGHT");
     epd_poweroff();
     s_lock_sleep_touch=touch;
+    s_lock_clock_hl=hl;
     lock_hint_begin(hl);
     if(lock_pin_enabled()) {
         time_t now=time(NULL);
@@ -930,6 +1285,7 @@ void enter_lock_and_sleep(
     }
     else lock_wait_for_unlock(acc);
     lock_hint_end();
+    s_lock_clock_hl=NULL;
     s_lock_sleep_touch=NULL;
     s_lock_deep_ready=false;s_lock_frame_cached=false;
     pico_boot_clear_resume();
@@ -950,6 +1306,7 @@ void enter_lock_and_sleep(
 }
 
 void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h_handle_t acc) {
+    s_lock_clock_hl=hl;
     lock_hint_begin(hl);
     s_boot_lock_draw=true;
     lock_resume_service();
@@ -969,6 +1326,7 @@ void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h
             }
         }
         lock_hint_end();
+        s_lock_clock_hl=NULL;
         (void)app_lock_resume_frame(NULL);
         // 异常启动不自动续读，但真实解锁后可以消费已保留的锁定标记。
         // Abnormal startup cannot resume books, but verified unlock can consume the retained lock marker.
@@ -994,6 +1352,7 @@ void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h
     }
     lock_screen_authenticate(hl, touch, acc, true);
     lock_hint_end();
+    s_lock_clock_hl=NULL;
     (void)app_lock_resume_frame(NULL);
     app_font_end_lock(&saved);
     if(pico_boot_lock_pending() && !pico_boot_has_resume())pico_boot_clear_resume();

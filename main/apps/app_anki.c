@@ -635,8 +635,8 @@ static EpdRect refresh_btn_rect(void) { return (EpdRect){532, 75, 116, 64}; }
 static EpdRect resume_btn_rect(void) { return (EpdRect){36, 214, 612, 78}; }
 static EpdRect audio_btn_rect(void) { return (EpdRect){504, 75, 144, 64}; }
 static EpdRect toolbar_btn_rect(int col) { return (EpdRect){36 + col * 156, 152, 144, 52}; }
-static EpdRect show_answer_btn_rect(void) { return (EpdRect){36, 920, 612, 240}; }
-static EpdRect setting_row_rect(int row) { return (EpdRect){36, 212 + row * 86, 612, 78}; }
+static EpdRect show_answer_btn_rect(void) { return (EpdRect){24, 780, 636, 396}; }
+static EpdRect setting_row_rect(int row) { return (EpdRect){36, 204 + row * 80, 612, 72}; }
 static EpdRect sub_back_bar_rect(void) { return (EpdRect){36, 1104, 612, 84}; }
 
 static EpdRect deck_item_rect(int row) {
@@ -644,8 +644,14 @@ static EpdRect deck_item_rect(int row) {
     return (EpdRect){36, y0 + row * 124, 612, 108};
 }
 
-static EpdRect rate_btn_rect(int col) {
-    return (EpdRect){18 + col * 165, UI_LOCK_HEIGHT - 230, 153, 214};
+static EpdRect rate_btn_rect(int rating) {
+    if (s_cfg.rate_layout == ANKI_RATE_LAYOUT_2X2) {
+        /* Match AnkiDroid 2x2: Hard top-left, Easy top-right, Again bottom-left, Good bottom-right */
+        int grid_col = (rating == ANKI_RATE_EASY || rating == ANKI_RATE_GOOD) ? 1 : 0;
+        int grid_row = (rating == ANKI_RATE_AGAIN || rating == ANKI_RATE_GOOD) ? 1 : 0;
+        return (EpdRect){18 + grid_col * 330, UI_LOCK_HEIGHT - 260 + grid_row * 130, 318, 122};
+    }
+    return (EpdRect){18 + rating * 165, UI_LOCK_HEIGHT - 230, 153, 214};
 }
 
 static void format_interval_hint(anki_rating_t r, char *out, size_t cap) {
@@ -768,9 +774,9 @@ static void render_study(uint8_t *fb) {
         char audio_lbl[24];
 #if KIIKO_BOARD_METALIO47
         if (s_cfg.muted) snprintf(audio_lbl, sizeof(audio_lbl), "已静音");
-        else snprintf(audio_lbl, sizeof(audio_lbl), "朗读 %d%%", metalio_audio_get_volume());
+        else snprintf(audio_lbl, sizeof(audio_lbl), "声音 %d%%", metalio_audio_get_volume());
 #else
-        snprintf(audio_lbl, sizeof(audio_lbl), s_cfg.muted ? "已静音" : "朗读");
+        snprintf(audio_lbl, sizeof(audio_lbl), s_cfg.muted ? "已静音" : "声音");
 #endif
         ui_text_vc(fb, ab.x + ab.width / 2, ab.y + ab.height / 2, 22,
                    audio_lbl, EPD_DRAW_ALIGN_CENTER, false);
@@ -835,7 +841,7 @@ static void render_study(uint8_t *fb) {
         ui_text_vc(fb, btn.x + btn.width / 2, btn.y + btn.height / 2 - 14, 42,
                    "显示答案", EPD_DRAW_ALIGN_CENTER, false);
         ui_text_vc(fb, btn.x + btn.width / 2, btn.y + btn.height / 2 + 38, 26,
-                   "轻触屏幕任意位置均可显示", EPD_DRAW_ALIGN_CENTER, false);
+                   "轻触方框外播放单词发音", EPD_DRAW_ALIGN_CENTER, false);
         return;
     }
 
@@ -848,7 +854,8 @@ static void render_study(uint8_t *fb) {
     ui_hairline(fb, y, 32, 620, UI_GRAY_LIGHT);
     y += 14;
 
-    const int max_y = UI_LOCK_HEIGHT - 276;
+    const bool grid2x2 = (s_cfg.rate_layout == ANKI_RATE_LAYOUT_2X2);
+    const int max_y = grid2x2 ? (UI_LOCK_HEIGHT - 298) : (UI_LOCK_HEIGHT - 276);
     render_answer_body(NULL, y, max_y, 0, &s_answer_pages);
     if (s_answer_pages < 1) s_answer_pages = 1;
     if (s_answer_page >= s_answer_pages) s_answer_page = s_answer_pages - 1;
@@ -858,7 +865,7 @@ static void render_study(uint8_t *fb) {
         char pg[64];
         snprintf(pg, sizeof(pg), "第 %d/%d 页 · 翻页键/滑屏",
                  s_answer_page + 1, s_answer_pages);
-        ui_text(fb, 652, UI_LOCK_HEIGHT - 268, 22, pg, EPD_DRAW_ALIGN_RIGHT, false);
+        ui_text(fb, 652, grid2x2 ? (UI_LOCK_HEIGHT - 290) : (UI_LOCK_HEIGHT - 268), 22, pg, EPD_DRAW_ALIGN_RIGHT, false);
     }
 
     static const char *const k_labels[4] = {"重来", "困难", "良好", "简单"};
@@ -866,13 +873,22 @@ static void render_study(uint8_t *fb) {
         EpdRect c = rate_btn_rect(i);
         char iv[16];
         format_interval_hint((anki_rating_t)i, iv, sizeof(iv));
-        ui_text_vc(fb, c.x + c.width / 2, UI_LOCK_HEIGHT - 208, 28, iv,
-                   EPD_DRAW_ALIGN_CENTER, false);
-        EpdRect btn = {c.x, UI_LOCK_HEIGHT - 178, c.width, 156};
-        ui_fill_round_rect(fb, btn, 18, UI_GRAY_WHITE);
-        ui_draw_control_frame(fb, btn, 18, UI_GRAY_BLACK);
-        ui_text_vc(fb, btn.x + btn.width / 2, btn.y + btn.height / 2, 40,
-                   k_labels[i], EPD_DRAW_ALIGN_CENTER, false);
+        if (grid2x2) {
+            ui_fill_round_rect(fb, c, 16, UI_GRAY_WHITE);
+            ui_draw_control_frame(fb, c, 16, UI_GRAY_BLACK);
+            ui_text_vc(fb, c.x + c.width / 2, c.y + 38, 26, iv,
+                       EPD_DRAW_ALIGN_CENTER, false);
+            ui_text_vc(fb, c.x + c.width / 2, c.y + 84, 38, k_labels[i],
+                       EPD_DRAW_ALIGN_CENTER, false);
+        } else {
+            ui_text_vc(fb, c.x + c.width / 2, UI_LOCK_HEIGHT - 208, 28, iv,
+                       EPD_DRAW_ALIGN_CENTER, false);
+            EpdRect btn = {c.x, UI_LOCK_HEIGHT - 178, c.width, 156};
+            ui_fill_round_rect(fb, btn, 18, UI_GRAY_WHITE);
+            ui_draw_control_frame(fb, btn, 18, UI_GRAY_BLACK);
+            ui_text_vc(fb, btn.x + btn.width / 2, btn.y + btn.height / 2, 40,
+                       k_labels[i], EPD_DRAW_ALIGN_CENTER, false);
+        }
     }
 }
 
@@ -902,7 +918,7 @@ static void render_settings(uint8_t *fb) {
     } else {
         snprintf(ret_val, sizeof(ret_val), "仅 FSRS");
     }
-    const char *names[10] = {
+    const char *names[11] = {
         "每日新词上限",
         "每日复习上限",
         "切词自动朗读",
@@ -913,8 +929,9 @@ static void render_settings(uint8_t *fb) {
         "目标留存率",
         "朗读静音",
         "底部电容键",
+        "评分按钮外观",
     };
-    const char *vals[10] = {
+    const char *vals[11] = {
         new_val,
         rev_val,
         s_cfg.auto_play ? "开启" : "关闭",
@@ -925,8 +942,9 @@ static void render_settings(uint8_t *fb) {
         ret_val,
         s_cfg.muted ? "开启" : "关闭",
         (s_cfg.cap_key_mode == ANKI_CAP_KEYS_RATE) ? "答题(重/良/简)" : "返回/翻页",
+        (s_cfg.rate_layout == ANKI_RATE_LAYOUT_2X2) ? "2×2 宫格" : "1×4 横排",
     };
-    for (int row = 0; row < 10; ++row) {
+    for (int row = 0; row < 11; ++row) {
         EpdRect box = setting_row_rect(row);
         ui_draw_control_frame(fb, box, 14, UI_GRAY_BLACK);
         ui_text_vc(fb, 60, box.y + box.height / 2, 24, names[row], EPD_DRAW_ALIGN_LEFT, false);
@@ -1165,6 +1183,9 @@ static void cycle_setting_row(int row) {
     } else if (row == 9) {
         s_cfg.cap_key_mode = (s_cfg.cap_key_mode == ANKI_CAP_KEYS_RATE)
             ? ANKI_CAP_KEYS_NAV : ANKI_CAP_KEYS_RATE;
+    } else if (row == 10) {
+        s_cfg.rate_layout = (s_cfg.rate_layout == ANKI_RATE_LAYOUT_2X2)
+            ? ANKI_RATE_LAYOUT_1X4 : ANKI_RATE_LAYOUT_2X2;
     } else {
         return;
     }
@@ -1289,22 +1310,21 @@ static app_redraw_t return_to_study_from_subview(void) {
 }
 
 /**
- * Cycle Metalio speaker volume in 20% increments (unmuting if needed) and preview audio.
+ * Cycle Metalio speaker volume in 25% increments (unmuting if needed) without playing audio.
  */
 static app_redraw_t tap_audio_button(void) {
 #if KIIKO_BOARD_METALIO47
-    int next = 20;
+    int next = 25;
     if (s_cfg.muted) {
         s_cfg.muted = 0;
         (void)anki_config_save(s_config_path, &s_cfg);
     } else {
         int vol = metalio_audio_get_volume();
-        next = ((vol / 20) + 1) * 20;
+        next = ((vol / 25) + 1) * 25;
         if (next > 100) next = 0;
     }
     metalio_audio_set_volume(next);
-    if (next > 0) play_current_audio();
-    else metalio_audio_stop();
+    if (next == 0) metalio_audio_stop();
     return APP_REDRAW_PAGE;
 #else
     play_current_audio();
@@ -1368,7 +1388,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             ui_rect_hit(sub_back_bar_rect(), ev->x0, ev->y0)) {
             return return_to_study_from_subview();
         }
-        for (int row = 0; row < 10; ++row) {
+        for (int row = 0; row < 11; ++row) {
             if (ui_rect_hit(setting_row_rect(row), ev->x0, ev->y0)) {
                 cycle_setting_row(row);
                 return APP_REDRAW_PAGE;
@@ -1450,11 +1470,14 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return tap_audio_button();
     }
     if (!s_revealed) {
-        if (ev->y0 >= 216) {
+        if (ui_rect_hit(show_answer_btn_rect(), ev->x0, ev->y0)) {
             s_revealed = true;
             s_answer_page = 0;
             s_answer_pages = 1;
             return APP_REDRAW_PAGE;
+        }
+        if (ev->y0 >= 216) {
+            play_current_audio();
         }
         return APP_REDRAW_NONE;
     }

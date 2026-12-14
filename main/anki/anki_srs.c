@@ -340,6 +340,7 @@ void anki_config_default(anki_deck_config_t *cfg) {
     cfg->desired_retention = 90;
     cfg->muted = 0;
     cfg->cap_key_mode = ANKI_CAP_KEYS_NAV;
+    cfg->rate_layout = ANKI_RATE_LAYOUT_1X4;
 }
 
 static void sanitize_config(anki_deck_config_t *cfg) {
@@ -356,6 +357,8 @@ static void sanitize_config(anki_deck_config_t *cfg) {
     cfg->muted = cfg->muted ? 1 : 0;
     cfg->cap_key_mode = (cfg->cap_key_mode == ANKI_CAP_KEYS_RATE)
         ? ANKI_CAP_KEYS_RATE : ANKI_CAP_KEYS_NAV;
+    cfg->rate_layout = (cfg->rate_layout == ANKI_RATE_LAYOUT_2X2)
+        ? ANKI_RATE_LAYOUT_2X2 : ANKI_RATE_LAYOUT_1X4;
 }
 
 bool anki_config_load(const char *path, anki_deck_config_t *cfg) {

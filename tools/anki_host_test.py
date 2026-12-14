@@ -227,15 +227,18 @@ int main(void) {
     anki_deck_config_t fcfg;
     anki_config_default(&fcfg);
     assert(fcfg.scheduler == ANKI_SCHED_FSRS && fcfg.desired_retention == 90 &&
-           fcfg.muted == 0 && fcfg.cap_key_mode == ANKI_CAP_KEYS_NAV);
+           fcfg.muted == 0 && fcfg.cap_key_mode == ANKI_CAP_KEYS_NAV &&
+           fcfg.rate_layout == ANKI_RATE_LAYOUT_1X4);
     fcfg.desired_retention = 85;
     fcfg.muted = 1;
     fcfg.cap_key_mode = ANKI_CAP_KEYS_RATE;
+    fcfg.rate_layout = ANKI_RATE_LAYOUT_2X2;
     assert(anki_config_save("fsrs.kcfg", &fcfg));
     anki_deck_config_t fcfg_loaded;
     assert(anki_config_load("fsrs.kcfg", &fcfg_loaded));
     assert(fcfg_loaded.scheduler == ANKI_SCHED_FSRS && fcfg_loaded.desired_retention == 85 &&
-           fcfg_loaded.muted == 1 && fcfg_loaded.cap_key_mode == ANKI_CAP_KEYS_RATE);
+           fcfg_loaded.muted == 1 && fcfg_loaded.cap_key_mode == ANKI_CAP_KEYS_RATE &&
+           fcfg_loaded.rate_layout == ANKI_RATE_LAYOUT_2X2);
 
     /* Legacy 20-byte .kcfg (8-byte magic + 12-byte body) loads cleanly with FSRS defaults */
     FILE *lfp = fopen("legacy.kcfg", "wb");

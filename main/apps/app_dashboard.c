@@ -621,7 +621,10 @@ static void render_root(uint8_t *fb) {
 #endif
     ui_nav_status(fb);ui_text(fb,36,91,52,"首页",EPD_DRAW_ALIGN_LEFT,false);
     char value[80];unsigned seconds=today_seconds();
-    snprintf(value,sizeof(value),"%u 分钟",seconds/60);fit(value,24,180);label(fb,490,118,24,value,EPD_DRAW_ALIGN_RIGHT,0x30);
+    uint64_t total_min=book_ticket_total_seconds()/60,total_h=total_min/60,total_m=total_min%60;
+    if(total_h>0)snprintf(value,sizeof(value),"%u分钟 · 总%llu时%llu分",seconds/60,(unsigned long long)total_h,(unsigned long long)total_m);
+    else snprintf(value,sizeof(value),"%u分钟 · 总%llu分",seconds/60,(unsigned long long)total_m);
+    fit(value,22,330);label(fb,490,118,22,value,EPD_DRAW_ALIGN_RIGHT,0x30);
     ring(fb,540,118,30,7,seconds,app_settings_home_goal_minutes()*60);
     if(s_avatar_ready)ui_wallpaper_draw_avatar(fb,s_avatar,(EpdRect){588,88,60,60},30);
     else {epd_fill_circle(618,118,30,0x30,fb);label(fb,618,118,30,"K",EPD_DRAW_ALIGN_CENTER,0xff);}

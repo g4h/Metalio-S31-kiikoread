@@ -1257,7 +1257,7 @@ static void draw_text_shelf_cover(uint8_t *fb, EpdRect card, int row, const shel
         draw_shelf_favorite_icon(fb, image.x + 10, image.y + 8, 24, 31, false);
 
     char lines[3][128] = {{0}};
-    int title_px = ttf_em_height_px(22), max_w = image.width - 24;
+    int title_px = ttf_em_height_px(30), max_w = image.width - 14;
     const unsigned char *at = (const unsigned char *)item->name;
     int line_count = 0;
     for (int line = 0; line < 3 && *at; ++line) {
@@ -1279,11 +1279,11 @@ static void draw_text_shelf_cover(uint8_t *fb, EpdRect card, int row, const shel
         ++line_count;
     }
     int cx = image.x + image.width / 2;
-    int title_top = image.y + (line_count == 1 ? 86 : line_count == 2 ? 70 : 54);
+    int title_top = image.y + (line_count == 1 ? 84 : line_count == 2 ? 62 : 42);
     for (int line = 0; line < line_count; ++line)
-        ui_text_fixed_vc(fb, cx, title_top + line * 28, title_px, lines[line], EPD_DRAW_ALIGN_CENTER, false);
+        ui_text_fixed_vc(fb, cx, title_top + line * 36, title_px, lines[line], EPD_DRAW_ALIGN_CENTER, false);
 
-    int sub_px = ttf_em_height_px(16);
+    int sub_px = ttf_em_height_px(21);
     if (item->author[0]) {
         char author[128];
         copy_text(author, sizeof(author), item->author);
@@ -1294,7 +1294,7 @@ static void draw_text_shelf_cover(uint8_t *fb, EpdRect card, int row, const shel
     if (progress > 100) progress = 100;
     char label[32];
     snprintf(label, sizeof(label), progress == 100 ? "已读完" : progress ? "已读 %u%%" : "未开始", progress);
-    ui_text_fixed_ink_vc(fb, cx, image.y + 186, sub_px, label, EPD_DRAW_ALIGN_CENTER, progress ? 0x30 : 0x70);
+    ui_text_fixed_ink_vc(fb, cx, image.y + 188, sub_px, label, EPD_DRAW_ALIGN_CENTER, progress ? 0x30 : 0x70);
 }
 static void draw_shelf_furniture(uint8_t* fb) {
     uint8_t style = app_settings_shelf_style();

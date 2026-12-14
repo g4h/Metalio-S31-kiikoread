@@ -74,6 +74,11 @@ static void stats_load(ticket_stats_t *out) {
     nvs_close(h);
     if (err != ESP_OK || len != sizeof(*out) || out->magic != TICKET_MAGIC) memset(out, 0, sizeof(*out));
 }
+uint64_t book_ticket_total_seconds(void) {
+    ticket_stats_t stats;
+    stats_load(&stats);
+    return stats.total_seconds;
+}
 esp_err_t book_ticket_record(uint32_t seconds, uint32_t turns) {
     if (!seconds && !turns) return ESP_OK;
     ticket_stats_t stats; stats_load(&stats);

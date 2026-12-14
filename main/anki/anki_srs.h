@@ -115,6 +115,11 @@ typedef enum {
     ANKI_CAP_KEYS_RATE = 1,  /* study: any key=Show Answer; revealed: left=Again, mid=Good, right=Easy */
 } anki_cap_key_mode_t;
 
+typedef enum {
+    ANKI_RATE_LAYOUT_1X4 = 0,  /* default: 1x4 horizontal cards */
+    ANKI_RATE_LAYOUT_2X2 = 1,  /* AnkiDroid 2x2 grid: Hard/Easy top, Again/Good bottom */
+} anki_rate_layout_t;
+
 /* When FSRS is active and (ease_x100 & 0x8000) is set, bits 0..10 store FSRS D * 100 (100..1000). */
 typedef struct {
     uint32_t daily_new_limit;
@@ -127,6 +132,7 @@ typedef struct {
     uint8_t desired_retention;  /* 85, 90, or 95 (percent) */
     uint8_t muted;              /* 0 = sound on, 1 = muted */
     uint8_t cap_key_mode;       /* anki_cap_key_mode_t */
+    uint8_t rate_layout;        /* anki_rate_layout_t */
 } anki_deck_config_t;
 
 typedef struct {
