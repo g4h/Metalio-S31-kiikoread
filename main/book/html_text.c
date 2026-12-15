@@ -596,7 +596,7 @@ static bool block_tag(const char* name) {
 static bool image_attr(const char* at, const char* end, bool object,
                        char path[HTML_IMAGE_PATH_MAX + 1]) {
     static const char* const image_names[] = {
-        "data-src", "data-original", "data-lazy-src", "src", "xlink:href", "href", "srcset", "data-srcset"
+        "data-src", "data-original", "data-lazy-src", "src", "recindex", "xlink:href", "href", "srcset", "data-srcset"
     };
     const char* value = NULL; size_t length = 0;
     if (object) {

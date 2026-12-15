@@ -486,6 +486,7 @@ static bool draw_lock_clock_full(uint8_t *fb) {
     struct tm tm_now = {0};
     int64_t min_val = -1, day_val = -1;
     bool valid = lock_clock_local_tm(&tm_now, &min_val, &day_val);
+    if (read_pico_pmu_ready()) (void)read_pico_pmu_poll();
     int bat = pmu_battery_percent(read_pico_pmu_get());
     draw_lock_clock_time(fb, valid, tm_now.tm_hour, tm_now.tm_min);
     draw_lock_clock_date(fb, valid, &tm_now);
@@ -658,6 +659,7 @@ static void lock_clock_service(void) {
     if (s_lock_hint.pending_at || s_lock_hint.until || !lock_clock_active()) return;
     int64_t min_val = -1;
     if (!lock_clock_local_tm(NULL, &min_val, NULL) || min_val == s_lock_clock_minute) return;
+    if (read_pico_pmu_ready()) (void)read_pico_pmu_poll();
     epd_poweron();
     (void)lock_clock_present_delta(s_lock_clock_hl);
     epd_poweroff();
@@ -911,6 +913,7 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
                     metalio_release_light_sleep_pins();
                     if(metalio_sleep_restore_rails(saved_rails)==ESP_OK) {
                         metalio_frontlight(0,50);
+                        if (read_pico_pmu_ready()) (void)read_pico_pmu_poll();
                         read_pico_epd_restore_lcd();
                         epd_poweron();
                         (void)lock_clock_present_delta(s_lock_clock_hl);

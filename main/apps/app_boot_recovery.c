@@ -8,6 +8,7 @@
 #include "app_registry.h"
 #include "boot_state.h"
 #include "book_progress.h"
+#include "book_file_path.h"
 #include "book_store.h"
 #include "read_pico_sd.h"
 #include "ui_gesture.h"
@@ -60,7 +61,7 @@ static esp_err_t delete_book(void) {
     char recorded[PICO_BOOT_PATH_MAX];
     if (!pico_boot_interrupted_book(recorded, sizeof(recorded)) || strcmp(recorded, s_path)) return ESP_ERR_INVALID_STATE;
     const char *name = strrchr(s_path, '/'), *ext = strrchr(s_path, '.');
-    if (!name || !ext || (strcasecmp(ext, ".epub") && strcasecmp(ext, ".txt"))) return ESP_ERR_INVALID_ARG;
+    if (!name || !book_ext_is_supported(ext)) return ESP_ERR_INVALID_ARG;
     if (!strncmp(s_path, "/sdcard/", 8)) {
         read_pico_sd_info_t sd = {0}; read_pico_sd_get_info(&sd);
         if (!sd.present || !sd.mounted) return ESP_ERR_INVALID_STATE;

@@ -529,12 +529,16 @@ static void app_present_impl(app_ctx_t* ctx, const app_desc_t* app, app_redraw_t
 void app_present(app_ctx_t* ctx,const app_desc_t* app,app_redraw_t redraw) {
     const bool root_switch=redraw==APP_REDRAW_PAGE &&
         s_presented_root && s_presented_root!=app && main_page_ready(ctx,app);
-    const bool shelf_switch=root_switch &&
+    const bool text_shelf = app_settings_shelf_style() == 7;
+    const bool shelf_switch=root_switch && !text_shelf &&
         (app_index_of(s_presented_root)==1 || app_index_of(app)==1);
-    unsigned prior_quality=display_main_quality_set(root_switch?(shelf_switch?8u:6u):0u);
+    const bool text_shelf_switch=root_switch && text_shelf &&
+        (app_index_of(s_presented_root)==1 || app_index_of(app)==1);
+    unsigned prior_quality=display_main_quality_set(
+        root_switch?(shelf_switch?8u:(text_shelf_switch?0u:6u)):0u);
 #if KIIKO_BOARD_METALIO47
-    bool prior_erase=display_main_switch_erase_set(root_switch);
-    bool prior_home_erase=display_main_shelf_home_erase_set(root_switch &&
+    bool prior_erase=display_main_switch_erase_set(root_switch && !text_shelf_switch);
+    bool prior_home_erase=display_main_shelf_home_erase_set(root_switch && !text_shelf &&
         app_index_of(s_presented_root)==1 && app_index_of(app)==0);
     bool previous=display_system_binary_set(app_binary_ui(ctx,app));
     bool previous_nav=display_system_navigation_set(navigation_page_ready(ctx,app));

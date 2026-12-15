@@ -31,6 +31,7 @@
 #include "app_content_open.h"
 #include "app_transfer_mode.h"
 #include "book_store.h"
+#include "book_file_path.h"
 #include "book_progress.h"
 #include "book_title.h"
 #include "display.h"
@@ -193,8 +194,7 @@ static void copy_utf8(char *dst, size_t cap, const char *src) {
 }
 
 static bool is_book_path(const char *path) {
-    const char *ext = strrchr(path, '.');
-    return ext && (!strcasecmp(ext, ".epub") || !strcasecmp(ext, ".txt"));
+    return book_ext_is_supported(strrchr(path, '.'));
 }
 
 // 列表只取简短书名和作者，非书籍与详情继续用原基名；没有额外TF读取。
@@ -405,7 +405,7 @@ static bool supported(int folder, const char *name) {
     if (!name[0] || name[0] == '.' || !strncmp(name, "._", 2)) return false;
     const char *ext = strrchr(name, '.');
     if (!ext) return false;
-    if (folder == 0) return !strcasecmp(ext, ".epub") || !strcasecmp(ext, ".txt");
+    if (folder == 0) return book_ext_is_supported(ext);
     if (folder == 1) return !strcasecmp(ext, ".jpg") || !strcasecmp(ext, ".jpeg") || !strcasecmp(ext, ".png");
     return !strcasecmp(ext, ".ttf") || !strcasecmp(ext, ".otf");
 }
@@ -829,7 +829,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
 static void open_selected(app_ctx_t *ctx) {
     const char *ext = strrchr(file_item_name(&s_selected), '.');
     if (!ext) { snprintf(s_message, sizeof(s_message), "没有可用的打开方式"); return; }
-    if (!strcasecmp(ext, ".epub") || !strcasecmp(ext, ".txt")) {
+    if (book_ext_is_supported(ext)) {
         extern const app_desc_t app_book;
 #if KIIKO_BOARD_METALIO47
         if (app_book_request_open(s_selected.path)) {

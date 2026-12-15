@@ -23,6 +23,7 @@
  * mounted-root rule below admits them while keeping every other check.
  */
 #include "book_store.h"
+#include "book_file_path.h"
 #include "book_progress.h"
 #include "settings.h"
 
@@ -180,7 +181,7 @@ esp_err_t book_store_delete(const char* path, bool* removed) {
     base = base ? base + 1 : name;
     if (strlen(base) > 255) return ESP_ERR_INVALID_ARG;
     const char* ext = strrchr(base, '.');
-    if (!ext || (strcasecmp(ext, ".txt") && strcasecmp(ext, ".epub"))) return ESP_ERR_INVALID_ARG;
+    if (!book_ext_is_supported(ext)) return ESP_ERR_INVALID_ARG;
     struct stat st;
     if (stat(root, &st) != 0 || !S_ISDIR(st.st_mode)) return ESP_ERR_INVALID_STATE;
     // FAT 没有符号链接；主机测试用 lstat，确保不会跟随主机链接删其他文件。

@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <time.h>
@@ -162,6 +163,247 @@ static esp_err_t charger_init(void) {
     ESP_LOGI("metalio_power","CX25601N init=%s part=%02x",esp_err_to_name(err),err==ESP_OK?part:0);
     return err;
 }
+#define METALIO_BAT_RINT_MOHM       90
+#define METALIO_BAT_FCC_DEFAULT_MAH 1900u
+#define METALIO_BAT_FCC_MIN_MAH     1200u
+#define METALIO_BAT_FCC_MAX_MAH     2400u
+#define METALIO_BAT_FULL_CONFIRM_MV 4300u
+#define METALIO_BAT_FULL_EXIT_MV    4280u
+#define METALIO_BAT_FULL_HOLD_US    INT64_C(30000000)
+#define METALIO_BAT_STEP_US         INT64_C(15000000)
+#define METALIO_BAT_NVS_MAGIC       UINT32_C(0x4D474131)
+
+// IR-compensated OCV curve for 424860-2000 4.4V cell (from vendor 1000mA discharge table + 90mV)
+static const uint16_t k_metalio_ocv_mv[11] = {
+    3390, 3571, 3655, 3714, 3753, 3792, 3847, 3918, 4009, 4111, 4300
+};
+
+typedef struct {
+    uint32_t magic;
+    uint16_t fcc_mah;
+    uint16_t soc_permille;
+    int16_t shown_pct;
+    uint8_t full_confirmed;
+    uint8_t reserved;
+    uint32_t saved_unix;
+} metalio_gauge_nvs_t;
+
+static struct {
+    bool initialized, full_confirmed, nvs_loaded, learn_active;
+    uint16_t fcc_mah;
+    int64_t rem_mas;
+    int64_t learn_discharged_mas;
+    int shown_pct, last_saved_pct, charge_dir;
+    int64_t last_sample_us, last_step_us, full_above_since_us, last_nvs_save_us;
+    metalio_gauge_nvs_t nvs_boot;
+} s_gauge = {
+    .fcc_mah = METALIO_BAT_FCC_DEFAULT_MAH,
+    .shown_pct = -1,
+    .last_saved_pct = -1,
+};
+
+static uint16_t metalio_ocv_to_permille(int ocv_mv) {
+    if (ocv_mv <= (int)k_metalio_ocv_mv[0]) return 0;
+    for (unsigned i = 1; i < 11u; ++i) {
+        if (ocv_mv <= (int)k_metalio_ocv_mv[i]) {
+            int lo = (int)k_metalio_ocv_mv[i - 1];
+            int hi = (int)k_metalio_ocv_mv[i];
+            return (uint16_t)((i - 1u) * 100u + (unsigned)(((int32_t)(ocv_mv - lo) * 100) / (hi - lo)));
+        }
+    }
+    return 1000;
+}
+
+static void metalio_gauge_nvs_load(void) {
+    s_gauge.fcc_mah = METALIO_BAT_FCC_DEFAULT_MAH;
+    s_gauge.nvs_loaded = false;
+    nvs_handle_t h;
+    if (nvs_open("mt_gauge", NVS_READONLY, &h) != ESP_OK) return;
+    metalio_gauge_nvs_t snap = {0};
+    size_t len = sizeof(snap);
+    esp_err_t err = nvs_get_blob(h, "state", &snap, &len);
+    nvs_close(h);
+    if (err != ESP_OK || len != sizeof(snap) || snap.magic != METALIO_BAT_NVS_MAGIC) return;
+    if (snap.fcc_mah >= METALIO_BAT_FCC_MIN_MAH && snap.fcc_mah <= METALIO_BAT_FCC_MAX_MAH) {
+        s_gauge.fcc_mah = snap.fcc_mah;
+    }
+    if (snap.soc_permille <= 1000u && snap.shown_pct >= 0 && snap.shown_pct <= 100) {
+        s_gauge.nvs_boot = snap;
+        s_gauge.nvs_loaded = true;
+        s_gauge.last_saved_pct = snap.shown_pct;
+    }
+}
+
+static void metalio_gauge_nvs_save(bool force, int64_t now) {
+    if (!s_gauge.initialized || s_gauge.shown_pct < 0) return;
+    int delta = s_gauge.last_saved_pct >= 0 ? (s_gauge.shown_pct - s_gauge.last_saved_pct) : 100;
+    if (delta < 0) delta = -delta;
+    if (!force && (delta < 2 || (now - s_gauge.last_nvs_save_us < INT64_C(120000000)))) return;
+
+    int64_t fcc_mas = (int64_t)s_gauge.fcc_mah * 3600LL;
+    int64_t pm = (s_gauge.rem_mas * 1000LL + fcc_mas / 2LL) / fcc_mas;
+    if (pm < 0) pm = 0;
+    if (pm > 1000) pm = 1000;
+    time_t ux = time(NULL);
+    metalio_gauge_nvs_t snap = {
+        .magic = METALIO_BAT_NVS_MAGIC,
+        .fcc_mah = s_gauge.fcc_mah,
+        .soc_permille = (uint16_t)pm,
+        .shown_pct = (int16_t)s_gauge.shown_pct,
+        .full_confirmed = s_gauge.full_confirmed ? 1u : 0u,
+        .reserved = 0u,
+        .saved_unix = (ux >= 1700000000) ? (uint32_t)ux : 0u,
+    };
+    nvs_handle_t h;
+    if (nvs_open("mt_gauge", NVS_READWRITE, &h) != ESP_OK) return;
+    esp_err_t err = nvs_set_blob(h, "state", &snap, sizeof(snap));
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err == ESP_OK) {
+        s_gauge.last_saved_pct = s_gauge.shown_pct;
+        s_gauge.last_nvs_save_us = now;
+    }
+}
+
+static int metalio_gauge_update(unsigned mv, bool current_ok, int current_ma,
+                                bool raw_charging, bool discharging, int64_t now) {
+    int ir_mv = current_ok ? ((current_ma * METALIO_BAT_RINT_MOHM) / 1000) : 0;
+    int v_ocv = (int)mv - ir_mv;
+    if (v_ocv < 2500) v_ocv = 2500;
+    if (v_ocv > 5000) v_ocv = 5000;
+
+    uint16_t ocv_pm = metalio_ocv_to_permille(v_ocv);
+    int64_t fcc_mas = (int64_t)s_gauge.fcc_mah * 3600LL;
+    int64_t ocv_mas = ((int64_t)ocv_pm * fcc_mas) / 1000LL;
+
+    if (!s_gauge.initialized) {
+        int ocv_delta = (int)s_gauge.nvs_boot.soc_permille - (int)ocv_pm;
+        if (ocv_delta < 0) ocv_delta = -ocv_delta;
+        if (s_gauge.nvs_loaded && ocv_delta <= 120) {
+            int64_t init_pm = ((int64_t)s_gauge.nvs_boot.soc_permille * 2LL + (int64_t)ocv_pm) / 3LL;
+            s_gauge.rem_mas = (init_pm * fcc_mas) / 1000LL;
+            s_gauge.shown_pct = s_gauge.nvs_boot.shown_pct;
+            if (s_gauge.nvs_boot.full_confirmed && mv >= METALIO_BAT_FULL_EXIT_MV) {
+                s_gauge.full_confirmed = true;
+            }
+        } else {
+            s_gauge.rem_mas = ocv_mas;
+            s_gauge.shown_pct = (int)((ocv_pm + 5u) / 10u);
+            if (s_gauge.shown_pct >= 100) s_gauge.shown_pct = 99;
+        }
+        s_gauge.initialized = true;
+        s_gauge.last_sample_us = now;
+        s_gauge.last_step_us = now;
+        s_gauge.charge_dir = raw_charging ? 1 : (discharging ? -1 : 0);
+        return s_gauge.shown_pct;
+    }
+
+    int64_t elapsed = now - s_gauge.last_sample_us;
+    s_gauge.last_sample_us = now;
+
+    if (elapsed > 0 && elapsed <= INT64_C(10000000) && current_ok) {
+        int eff_ma = (current_ma > 3 || current_ma < -3) ? current_ma : 0;
+        int64_t delta_mas = ((int64_t)eff_ma * elapsed) / INT64_C(1000000);
+        s_gauge.rem_mas += delta_mas;
+        if (s_gauge.rem_mas < 0) s_gauge.rem_mas = 0;
+        if (s_gauge.rem_mas > fcc_mas) s_gauge.rem_mas = fcc_mas;
+        if (s_gauge.learn_active) {
+            if (raw_charging) s_gauge.learn_active = false;
+            else if (eff_ma < -5) s_gauge.learn_discharged_mas += ((int64_t)(-eff_ma) * elapsed) / INT64_C(1000000);
+        }
+    }
+
+    int abs_ma = current_ok ? (current_ma < 0 ? -current_ma : current_ma) : 100;
+    int gain_pm;
+    if (elapsed >= INT64_C(300000000)) {
+        gain_pm = (abs_ma <= 120) ? 650 : 350;
+        int64_t diff = ocv_mas - s_gauge.rem_mas;
+        if (diff < 0) diff = -diff;
+        if (diff > (fcc_mas * 15LL) / 100LL) {
+            s_gauge.rem_mas = ocv_mas;
+            s_gauge.shown_pct = -1;
+            gain_pm = 0;
+        }
+    } else if (elapsed >= INT64_C(30000000)) {
+        gain_pm = (abs_ma <= 120) ? 250 : 120;
+    } else {
+        gain_pm = (abs_ma > 400) ? 8 : (abs_ma > 80) ? 15 : 40;
+    }
+    if (v_ocv <= 3500 && gain_pm > 0 && gain_pm < 150) gain_pm = 150;
+    if (gain_pm > 0) {
+        s_gauge.rem_mas += ((ocv_mas - s_gauge.rem_mas) * (int64_t)gain_pm) / 1000LL;
+        if (s_gauge.rem_mas < 0) s_gauge.rem_mas = 0;
+        if (s_gauge.rem_mas > fcc_mas) s_gauge.rem_mas = fcc_mas;
+    }
+
+    if (elapsed > INT64_C(70000000)) s_gauge.full_above_since_us = 0;
+    if (mv >= METALIO_BAT_FULL_CONFIRM_MV) {
+        if (s_gauge.full_above_since_us == 0) s_gauge.full_above_since_us = now;
+        if (now - s_gauge.full_above_since_us >= METALIO_BAT_FULL_HOLD_US) {
+            bool newly_full = !s_gauge.full_confirmed;
+            s_gauge.full_confirmed = true;
+            s_gauge.rem_mas = fcc_mas;
+            if (newly_full) {
+                s_gauge.learn_active = true;
+                s_gauge.learn_discharged_mas = 0;
+                metalio_gauge_nvs_save(true, now);
+            }
+        }
+    } else {
+        s_gauge.full_above_since_us = 0;
+    }
+    if (mv < METALIO_BAT_FULL_EXIT_MV && v_ocv < 4275) s_gauge.full_confirmed = false;
+
+    if (s_gauge.learn_active && !raw_charging && v_ocv <= 3571) {
+        int64_t est_mah = (s_gauge.learn_discharged_mas * 1000LL) / (900LL * 3600LL);
+        if (est_mah >= (int64_t)METALIO_BAT_FCC_MIN_MAH && est_mah <= (int64_t)METALIO_BAT_FCC_MAX_MAH) {
+            s_gauge.fcc_mah = (uint16_t)(((int64_t)s_gauge.fcc_mah * 3LL + est_mah + 2LL) / 4LL);
+            fcc_mas = (int64_t)s_gauge.fcc_mah * 3600LL;
+            s_gauge.rem_mas = ((int64_t)ocv_pm * fcc_mas) / 1000LL;
+            metalio_gauge_nvs_save(true, now);
+        }
+        s_gauge.learn_active = false;
+    }
+
+    int target = (int)((s_gauge.rem_mas * 100LL + fcc_mas / 2LL) / fcc_mas);
+    if (target < 0) target = 0;
+    if (target > 100) target = 100;
+    if (target >= 100 && !s_gauge.full_confirmed) target = 99;
+    if (s_gauge.full_confirmed) target = 100;
+
+    int dir = raw_charging ? 1 : (discharging ? -1 : 0);
+    if (s_gauge.shown_pct >= 0 && dir != s_gauge.charge_dir) {
+        s_gauge.last_step_us = now;
+        s_gauge.charge_dir = dir;
+    } else if (s_gauge.shown_pct < 0) {
+        s_gauge.charge_dir = dir;
+    }
+
+    if (s_gauge.shown_pct < 0) {
+        s_gauge.shown_pct = target;
+        s_gauge.last_step_us = now;
+    } else if (now - s_gauge.last_step_us >= METALIO_BAT_STEP_US) {
+        int max_step = (elapsed >= INT64_C(30000000)) ? (int)(elapsed / INT64_C(30000000)) : 1;
+        if (max_step < 1) max_step = 1;
+        if (max_step > 5) max_step = 5;
+        if (raw_charging || s_gauge.full_confirmed) {
+            if (target > s_gauge.shown_pct) {
+                int d = target - s_gauge.shown_pct;
+                s_gauge.shown_pct += (d < max_step) ? d : max_step;
+                s_gauge.last_step_us = now;
+            }
+        } else {
+            if (target < s_gauge.shown_pct) {
+                int d = s_gauge.shown_pct - target;
+                s_gauge.shown_pct -= (d < max_step) ? d : max_step;
+                s_gauge.last_step_us = now;
+            }
+        }
+    }
+    metalio_gauge_nvs_save(false, now);
+    return s_gauge.shown_pct;
+}
+
 static void battery(void) {
     int64_t now=esp_timer_get_time(); if (battery_at && now-battery_at<2000000) return;
     battery_at=now;
@@ -170,15 +412,11 @@ static void battery(void) {
     }
     const bool was_charging=(state.flags&PMU_STATUS_CHARGING_ACTIVE)!=0;
     uint8_t r[2]; state.flags &= ~(PMU_STATUS_BATTERY_VALID|PMU_STATUS_CHARGING_ACTIVE); state.quick_ok=false;
+    unsigned mv = 0;
+    bool mv_ok = false;
     if (metalio_read(0x55,0x08,r,2)==ESP_OK) {
-        unsigned mv=r[0]|r[1]<<8;
-        if (mv>=2500 && mv<=5000) {
-            // 百分比只取BQ27220的StateOfCharge(0x2C)；电压仅作读数合理性检查，不换算SOC。
-            // Percentage comes only from BQ27220 StateOfCharge(0x2C); voltage validates the sample, never estimates SOC.
-            state.battery_mv=mv; state.flags|=PMU_STATUS_BATTERY_VALID; unsigned soc;
-            if (metalio_read(0x55,0x2c,r,2)==ESP_OK && (soc=(unsigned)(r[0]|r[1]<<8))<=100) state.soc_permille=soc*10;
-            else state.flags &= ~PMU_STATUS_BATTERY_VALID;
-        }
+        mv = (unsigned)r[0] | ((unsigned)r[1] << 8);
+        if (mv >= 2500u && mv <= 5000u) mv_ok = true;
     }
     // 官方BQ27220说明：0x0C为有符号mA，±5mA死区；VBUS_STAT因关闭DPDM不能判断插电。
     // Vendor BQ27220 guidance:0x0C is signed mA with a±5mA deadband; disabled DPDM makes VBUS_STAT unsuitable for detecting input.
@@ -199,25 +437,38 @@ static void battery(void) {
     else if(!current_ok)known=false;
     if(known)charge_valid_at=now;
     else charging=was_charging&&charge_valid_at&&now-charge_valid_at<6000000;
+
+    int pct = -1;
+    if (mv_ok) {
+        const bool raw_charging = current_ok ? (current_ma > 5) : charging;
+        const bool discharging = current_ok ? (current_ma < -5) : !charging;
+        pct = metalio_gauge_update(mv, current_ok, current_ma, raw_charging, discharging, now);
+        state.battery_mv = (uint16_t)mv;
+        state.soc_permille = (uint16_t)(pct * 10);
+        state.flags |= PMU_STATUS_BATTERY_VALID;
+    } else {
+        s_gauge.full_above_since_us = 0;
+    }
+    const bool ui_charging = charging && (pct < 100);
     state.charge_state=known?(charging?PMU_CHARGE_CHARGING:PMU_CHARGE_NOT_CHARGING):PMU_CHARGE_UNKNOWN;
-    if(charging)state.flags|=PMU_STATUS_CHARGING_ACTIVE;
-    state.status_ok=(state.flags&PMU_STATUS_BATTERY_VALID)!=0 || charger_ok || current_ok || (!known&&charging);
+    if(ui_charging)state.flags|=PMU_STATUS_CHARGING_ACTIVE;
+    state.status_ok=(state.flags&PMU_STATUS_BATTERY_VALID)!=0 || charger_ok || current_ok || (!known&&ui_charging);
     // 单次I2C失败仅短暂保留已确认图标；明确拔电/停止/OTG立即清除，六秒内无有效依据则过期。
     // Briefly retain a confirmed icon through an I2C fault; explicit discharge/disable/OTG clears it immediately, and evidence expires within six seconds.
     static uint32_t previous=UINT32_MAX;
     const uint32_t status=(charger_ok?(uint32_t)charger|((uint32_t)control<<8)|((uint32_t)otg<<16):0x00ffffffu)|
-        (charging?0x01000000u:0)|(current_ok?0x02000000u:0);
+        (ui_charging?0x01000000u:0)|(current_ok?0x02000000u:0);
     if(status!=previous){
         previous=status;
         ESP_LOGI("metalio_power","battery valid=%u mv=%u soc=%u current=%s/%d mA charging=%u charger=%s status=%02x control=%02x otg=%02x",
             (unsigned)((state.flags&PMU_STATUS_BATTERY_VALID)!=0),state.battery_mv,state.soc_permille,
-            current_ok?"valid":"unavailable",current_ma,(unsigned)charging,
+            current_ok?"valid":"unavailable",current_ma,(unsigned)ui_charging,
             charger_ok?"online":"unavailable",charger,control,otg);
     }
 }
 esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus,const read_pico_pmu_config_t *cfg) {
     (void)bus;(void)cfg; ready=metalio_ioe()!=NULL; state.present=ready;
-    if (ready) { held=candidate=metalio_key_down(); down_since=candidate_since=esp_timer_get_time()/1000; battery(); (void)rtc_read(); }
+    if (ready) { held=candidate=metalio_key_down(); down_since=candidate_since=esp_timer_get_time()/1000; metalio_gauge_nvs_load(); battery(); (void)rtc_read(); }
     if (ready && !key_task && xTaskCreate(key_feed,"metalio_keys",2048,NULL,5,&key_task)!=pdPASS) ready=false;
     return ready?ESP_OK:ESP_ERR_INVALID_STATE;
 }
@@ -268,7 +519,11 @@ bool read_pico_pmu_take_key_wakeup_single(void) {
 }
 esp_err_t read_pico_pmu_report_sleep(void) { return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t read_pico_pmu_report_ready(void) { return ready?ESP_OK:ESP_ERR_INVALID_STATE; }
-esp_err_t read_pico_pmu_power_off(void) { metalio_poweroff(); return ESP_OK; }
+esp_err_t read_pico_pmu_power_off(void) {
+    if (s_gauge.initialized) metalio_gauge_nvs_save(true, esp_timer_get_time());
+    metalio_poweroff();
+    return ESP_OK;
+}
 const char *pmu_power_name(uint8_t v) { (void)v; return "Metalio"; }
 const char *pmu_charge_name(uint8_t v) { return v==PMU_CHARGE_CHARGING?"charging":v==PMU_CHARGE_NOT_CHARGING?"idle":"unknown"; }
 const char *pmu_event_name(uint8_t v) { (void)v; return "Metalio"; }

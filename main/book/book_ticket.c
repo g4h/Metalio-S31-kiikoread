@@ -18,6 +18,8 @@
 #include <time.h>
 #include "book_cover.h"
 #include "book_epub.h"
+#include "book_mobi.h"
+#include "book_file_path.h"
 #include "book_progress.h"
 #include "book_title.h"
 #include "epdiy.h"
@@ -360,9 +362,12 @@ bool book_ticket_draw(uint8_t *fb, bool reader_background) {
     if (book_title_get(path, custom_title, sizeof(custom_title)) && custom_title[0])
         snprintf(title, sizeof(title), "%s", custom_title);
     const char *ext = strrchr(path, '.');
-    if (ext && !strcasecmp(ext, ".epub")) {
+    if (ext && (!strcasecmp(ext, ".epub") || book_ext_is_mobi(ext))) {
         char meta_title[256] = {0},meta_author[128]={0};
-        if(book_epub_metadata_cached(path,meta_title,sizeof(meta_title),meta_author,sizeof(meta_author))==ESP_OK&&meta_author[0]) {
+        esp_err_t merr = book_ext_is_mobi(ext)
+            ? book_mobi_metadata(path, meta_title, sizeof(meta_title), meta_author, sizeof(meta_author))
+            : book_epub_metadata_cached(path, meta_title, sizeof(meta_title), meta_author, sizeof(meta_author));
+        if(merr==ESP_OK&&meta_author[0]) {
             bool chinese=book_author_clean_display(meta_author,sizeof(meta_author));
             if(meta_author[0]&&(chinese||!book_author_clean_display(author,sizeof(author))))
                 snprintf(author,sizeof(author),"%s",meta_author);

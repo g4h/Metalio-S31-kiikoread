@@ -153,6 +153,7 @@ static ui_online_fonts_t s_online_fonts;
 #include "book_cover_jobs.h"
 #include "book_lock_collage.h"
 #include "book_epub.h"
+#include "book_mobi.h"
 #include "book_policy.h"
 #include "book_file_path.h"
 #include "book_progress.h"
@@ -1037,14 +1038,18 @@ static void warm_reader_ticket_cover(app_ctx_t *ctx) {
     if(s_ticket_cover_done || app_settings_lock_style()!=0 ||
        ctx->now_ms-s_stats_activity_ms<800)return;
     const char *ext=strrchr(s_path,'.');
-    if(!ext || strcasecmp(ext,".epub") || !pico_boot_asset_allowed(s_path)) {
+    if(!ext || (strcasecmp(ext,".epub") && !book_ext_is_mobi(ext)) || !pico_boot_asset_allowed(s_path)) {
         s_ticket_cover_done=true;return;
     }
     book_cover_job_t request={.list=true,.artwork_only=true};
     copy_text(request.path,sizeof(request.path),s_path);
     copy_text(request.title,sizeof(request.title),s_book_title);
     char meta_title[256];
-    (void)book_epub_metadata_cached(s_path,meta_title,sizeof(meta_title),request.author,sizeof(request.author));
+    if (book_ext_is_mobi(ext)) {
+        (void)book_mobi_metadata(s_path,meta_title,sizeof(meta_title),request.author,sizeof(request.author));
+    } else {
+        (void)book_epub_metadata_cached(s_path,meta_title,sizeof(meta_title),request.author,sizeof(request.author));
+    }
     s_cover_generation=book_cover_jobs_begin();
     s_ticket_cover_started=book_cover_jobs_submit(s_cover_generation,0,&request);
     if(!s_ticket_cover_started) {
@@ -5451,13 +5456,16 @@ static void scan_shelf_dir(app_ctx_t *ctx, const char *root, bool is_flash, nvs_
         copy_text(item->path, sizeof(item->path), path);
         if (!book_name_from_path(item->path, item->name, sizeof(item->name),item->author,sizeof(item->author)))
             clean_filename(item->name, sizeof(item->name), ent->d_name);
-        if (!strcasecmp(ext, ".epub")) {
+        if (!strcasecmp(ext, ".epub") || book_ext_is_mobi(ext)) {
             char title[sizeof(item->name)] = {0};
             char author[sizeof(item->author)] = {0};
             // Listing must stay cheap and bounded: never parse every EPUB before
             // the shelf is first painted. Opening a book populates this cache.
             // 首屏列书只读已有元数据缓存，不在封面出现前逐本解析 EPUB。
-            if (book_epub_metadata_cached(item->path, title, sizeof(title), author, sizeof(author)) == ESP_OK && author[0]) {
+            esp_err_t merr = book_ext_is_mobi(ext)
+                ? book_mobi_metadata(item->path, title, sizeof(title), author, sizeof(author))
+                : book_epub_metadata_cached(item->path, title, sizeof(title), author, sizeof(author));
+            if (merr == ESP_OK && author[0]) {
                 bool chinese=book_author_clean_display(author,sizeof(author));
                 if(author[0]&&(chinese||!book_author_clean_display(item->author,sizeof(item->author))))
                     copy_text(item->author,sizeof(item->author),author);
@@ -5513,10 +5521,13 @@ static bool shelf_backfill_visit(const char* path, const book_progress_t* progre
         clean_filename(item->name, sizeof(item->name), base);
     if (!item->name[0]) return true;
     const char* ext = strrchr(base, '.');
-    if (ext && !strcasecmp(ext, ".epub") && pico_boot_asset_allowed(item->path)) {
+    if (ext && (!strcasecmp(ext, ".epub") || book_ext_is_mobi(ext)) && pico_boot_asset_allowed(item->path)) {
         char title[sizeof(item->name)] = {0};
         char author[sizeof(item->author)] = {0};
-        if (book_epub_metadata_cached(item->path, title, sizeof(title), author, sizeof(author)) == ESP_OK && author[0]) {
+        esp_err_t merr = book_ext_is_mobi(ext)
+            ? book_mobi_metadata(item->path, title, sizeof(title), author, sizeof(author))
+            : book_epub_metadata_cached(item->path, title, sizeof(title), author, sizeof(author));
+        if (merr == ESP_OK && author[0]) {
             bool chinese=book_author_clean_display(author,sizeof(author));
             if(author[0]&&(chinese||!book_author_clean_display(item->author,sizeof(item->author))))
                 copy_text(item->author,sizeof(item->author),author);
@@ -7417,6 +7428,15 @@ static void on_enter(app_ctx_t* ctx) {
             s_scan_pending = false;
             return;
         }
+        // SD 已就绪时立即扫描书架，避免先刷空白帧再等 500ms 才出书单。
+        // Scan immediately when SD is already ready, avoiding a blank frame plus a delayed second refresh.
+        if (media_err != ESP_ERR_NOT_FINISHED) {
+            s_scan_pending = false;
+            scan_shelf(ctx);
+            if (!ctx->request_app) (void)open_requested_book(ctx);
+            return;
+        }
+        s_poll_ms = ctx->now_ms;
         read_pico_sd_start_probe();
     }
 
@@ -8406,7 +8426,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     }
     app_redraw_t background = reader_background_tick();
     if (background != APP_REDRAW_NONE) return background;
-    if (s_scan_pending && ctx->now_ms - s_poll_ms >= 500) {
+    if (s_scan_pending && ctx->now_ms - s_poll_ms >= 50) {
         s_poll_ms = ctx->now_ms;
         read_pico_sd_info_t info = {0};
         if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;

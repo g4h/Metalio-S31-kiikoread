@@ -26,6 +26,11 @@
 #include <sys/time.h>
 #include <dirent.h>
 #include <unistd.h>
+
+static bool transfer_is_book_ext(const char *ext) {
+    return ext && (!strcasecmp(ext, ".txt") || !strcasecmp(ext, ".epub") ||
+                   !strcasecmp(ext, ".mobi") || !strcasecmp(ext, ".azw3") || !strcasecmp(ext, ".azw"));
+}
 #if KIIKO_BOARD_METALIO47
 #include "../../main/font/font_filename.h"
 // 字体上传单独规范化名称；书籍/图片与目录上传仍使用原来的路径边界。
@@ -98,7 +103,7 @@ static bool decode_name_limit(const char *encoded, char *out, size_t cap, unsign
     const char *ext = strrchr(out, '.');
     if (!ext || (kind == 1 ? (strcasecmp(ext, ".jpg") && strcasecmp(ext, ".jpeg") && strcasecmp(ext, ".png"))
                : kind == 2 ? (strcasecmp(ext, ".ttf") && strcasecmp(ext, ".otf"))
-                           : (strcasecmp(ext, ".txt") && strcasecmp(ext, ".epub")))) return false;
+                           : !transfer_is_book_ext(ext))) return false;
     // 拒绝非规范 UTF-8、代理项与越界码点。/ Reject noncanonical UTF-8, surrogates and out-of-range code points.
     for (size_t i = 0; i < n;) {
         uint32_t cp; unsigned more; unsigned char c = (unsigned char)out[i++];
@@ -495,7 +500,7 @@ static file_result_t upload_directory_file(const char *root, const char *relativ
     }
     const char *ext = strrchr(name, '.');
     file_result_t result = changed_result(path,
-        ext && (!strcasecmp(ext, ".epub") || !strcasecmp(ext, ".txt")) ? changed : NULL);
+        transfer_is_book_ext(ext) ? changed : NULL);
     result.storage_cleanup_failed = status == TRANSFER_COMMITTED_BACKUP_RETAINED;
     return result;
 }
@@ -1861,7 +1866,7 @@ static int copy_sd_file(const char *source, const char *target, uint64_t free_by
 static void forget_sd_book(const char *path) {
     if (s_cfg.file_deleted_cb) { s_cfg.file_deleted_cb(path); return; }
     const char *ext = strrchr(path, '.');
-    if (s_cfg.file_changed_cb && ext && (!strcasecmp(ext, ".epub") || !strcasecmp(ext, ".txt")))
+    if (s_cfg.file_changed_cb && transfer_is_book_ext(ext))
         (void)s_cfg.file_changed_cb(path);
 }
 
@@ -3480,7 +3485,7 @@ static int copy_sd_file(const char *source, const char *target, uint64_t free_by
 static void forget_sd_book(const char *path) {
     if (s_cfg.file_deleted_cb) { s_cfg.file_deleted_cb(path); return; }
     const char *ext = strrchr(path, '.');
-    if (s_cfg.file_changed_cb && ext && (!strcasecmp(ext, ".epub") || !strcasecmp(ext, ".txt")))
+    if (s_cfg.file_changed_cb && transfer_is_book_ext(ext))
         (void)s_cfg.file_changed_cb(path);
 }
 

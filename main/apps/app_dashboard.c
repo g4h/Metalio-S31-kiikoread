@@ -51,6 +51,7 @@
 #include "book_cover_jobs.h"
 #include "ui_image_dither.h"
 #include "book_epub.h"
+#include "book_mobi.h"
 #include "book_progress.h"
 #include "book_store.h"
 #include "book_file_path.h"
@@ -260,7 +261,10 @@ static void scan_books(void) {
         if (!b->path[0]) continue;
         title_for(b);
         char metadata_title[128],metadata_author[128];
-        if (book_epub_metadata_cached(b->path,metadata_title,sizeof(metadata_title),metadata_author,sizeof(metadata_author))==ESP_OK) {
+        esp_err_t merr = book_file_path_is_mobi(b->path)
+            ? book_mobi_metadata(b->path,metadata_title,sizeof(metadata_title),metadata_author,sizeof(metadata_author))
+            : book_epub_metadata_cached(b->path,metadata_title,sizeof(metadata_title),metadata_author,sizeof(metadata_author));
+        if (merr==ESP_OK) {
             if(metadata_title[0])copy_title(b->title,sizeof(b->title),metadata_title);
             bool chinese=book_author_clean_display(metadata_author,sizeof(metadata_author));
             if(metadata_author[0]&&(chinese||!book_author_clean_display(b->author,sizeof(b->author))))
@@ -269,10 +273,12 @@ static void scan_books(void) {
     }
     home_book_t *featured = s_current.path[0] ? &s_current : &s_recent[0];
     const char *ext = strrchr(featured->path, '.');
-    if (ext && !strcasecmp(ext, ".epub") && pico_boot_asset_allowed(featured->path)) {
+    if (ext && (!strcasecmp(ext, ".epub") || book_ext_is_mobi(ext)) && pico_boot_asset_allowed(featured->path)) {
         char metadata_title[256],metadata_author[128];
-        if (book_epub_metadata(featured->path, metadata_title, sizeof(metadata_title),
-                               metadata_author, sizeof(metadata_author)) == ESP_OK) {
+        esp_err_t merr = book_ext_is_mobi(ext)
+            ? book_mobi_metadata(featured->path, metadata_title, sizeof(metadata_title), metadata_author, sizeof(metadata_author))
+            : book_epub_metadata(featured->path, metadata_title, sizeof(metadata_title), metadata_author, sizeof(metadata_author));
+        if (merr == ESP_OK) {
             if(metadata_title[0])copy_title(featured->title,sizeof(featured->title),metadata_title);
             bool chinese=book_author_clean_display(metadata_author,sizeof(metadata_author));
             if(metadata_author[0]&&(chinese||!book_author_clean_display(featured->author,sizeof(featured->author))))
@@ -624,7 +630,8 @@ static void render_root(uint8_t *fb) {
     uint64_t total_min=book_ticket_total_seconds()/60,total_h=total_min/60,total_m=total_min%60;
     if(total_h>0)snprintf(value,sizeof(value),"%u分钟 · 总%llu时%llu分",seconds/60,(unsigned long long)total_h,(unsigned long long)total_m);
     else snprintf(value,sizeof(value),"%u分钟 · 总%llu分",seconds/60,(unsigned long long)total_m);
-    fit(value,22,330);label(fb,490,118,22,value,EPD_DRAW_ALIGN_RIGHT,0x30);
+    int time_px=28;while(time_px>22&&ui_text_fixed_width_px(time_px,value)>334)--time_px;
+    fit(value,time_px,334);label(fb,490,118,time_px,value,EPD_DRAW_ALIGN_RIGHT,0x30);
     ring(fb,540,118,30,7,seconds,app_settings_home_goal_minutes()*60);
     if(s_avatar_ready)ui_wallpaper_draw_avatar(fb,s_avatar,(EpdRect){588,88,60,60},30);
     else {epd_fill_circle(618,118,30,0x30,fb);label(fb,618,118,30,"K",EPD_DRAW_ALIGN_CENTER,0xff);}

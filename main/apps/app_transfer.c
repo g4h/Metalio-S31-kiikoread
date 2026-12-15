@@ -36,6 +36,7 @@
 
 #include "app.h"
 #include "book_store.h"
+#include "book_file_path.h"
 #include "book_progress.h"
 #include "book_title.h"
 #include "display.h"
@@ -100,8 +101,7 @@ static esp_err_t transfer_signature_set(const char *text) {
 }
 
 static bool transfer_book_file(const char *path) {
-    const char *ext = strrchr(path, '.');
-    return ext && (!strcasecmp(ext, ".epub") || !strcasecmp(ext, ".txt"));
+    return book_ext_is_supported(strrchr(path, '.'));
 }
 
 static void transfer_file_deleted(const char *path) {
