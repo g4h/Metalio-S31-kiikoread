@@ -2,7 +2,7 @@
 
 基于开源 kiikoread 为 **Metalio E-INK4 Plus / 无名4.7** 深度定制的阅读与离线背单词系统，源码公开。本仓库面向 **ESP32-S31、V1.5、34Pin E0470A14-AF** 设备（底层仍保留 `Kiikoread_Metalio_S31` 标识以直接兼容原版 TF 卡升级），并非 Metalio 官方固件。
 
-[English](README.en.md) · [官网刷机](https://kiikoread.com/?device=metalio#flash-action)
+[English](README.en.md) · [官网刷机](https://burner.cloudzao.com/zh/registry)
 
 ## 当前版本特性（v1.0.2）
 
@@ -33,7 +33,7 @@
 
 ### TF 卡卡刷升级步骤（推荐）
 
-> **前提条件**：设备当前已经刷好兼容的 **kiikoread Metalio S31 底包**。如果你目前还是 Metalio 官方原厂固件，请先通过 [kiikoread 官网](https://kiikoread.com/?device=metalio#flash-action) 或四件套完整线刷一次进入 kiikoread 系统，**切勿直接把单个应用 `.bin` 写入 `0x0`**。
+> **前提条件**：设备当前已经刷好兼容的 **kiikoread Metalio S31 底包**。如果你目前还是 Metalio 官方原厂固件，请先通过 [云造固件仓库](https://burner.cloudzao.com/zh/registry) 或四件套完整线刷一次进入 Anki&Read 系统，**切勿直接把单个应用 `.bin` 写入 `0x0`**。
 
 1. **下载升级包**：从本仓库 [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) 下载 `Metalio-S31-update.bin`（若下载的是 `kiikoread-metalio47-1.0.2.bin`，请将其重命名为 `Metalio-S31-update.bin`；若从官方原厂固件首次刷入，请使用 Release 中的 `anki-read-metalio47-1.0.2-merged-0x0.bin` 按 `0x0` 刷入）。
 2. **拷贝到 TF 卡根目录**：将 `Metalio-S31-update.bin` 直接放在 TF 卡根目录（路径为 `/sdcard/Metalio-S31-update.bin`，不要放进子文件夹）。
@@ -75,7 +75,7 @@
 
 ## 当前正式版：rc104
 
-- [官网在线刷机与版本选择](https://kiikoread.com/?device=metalio&version=rc104#flash-action)
+- [官网在线刷机与版本选择](https://burner.cloudzao.com/zh/registry)
 - [rc104 固件、TF/USB 包和 SHA-256](https://github.com/wegooo-cell/read-pico-reader/releases/tag/metalio-s31-v0.3.3-rc104)
 - [版本日志](docs/CHANGELOG.md) · [板型与构建说明](docs/BOARDS.md)
 
@@ -105,7 +105,7 @@ TXT/EPUB横排优先保留完整英文单词，兼容撇号、重音字母和已
 
 ## 安装与升级
 
-使用电脑 Chrome 或 Edge 打开[官网](https://kiikoread.com/?device=metalio#flash-action)，选择 **Metalio EINK 4 Plus**。
+使用电脑 Chrome 或 Edge 打开[云造固件仓库](https://burner.cloudzao.com/zh/registry)，选择 **Metalio E-Ink4 Plus**。
 
 **首次安装必须先恢复 Metalio 官方固件，并从官方固件进入 BOOT。** 已有兼容 kiikoread 基础包可直接更新。网页默认保留机内设置，可选择是否清除数据；TF 卡文件保留，不做刷前备份。
 

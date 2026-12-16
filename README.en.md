@@ -2,7 +2,7 @@
 
 Custom reading and offline flashcard firmware adapted from open-source kiikoread for **Metalio E-INK4 Plus / ESP32-S31** (**V1.5, 34-pin E0470A14-AF** hardware). Keeps the internal `Kiikoread_Metalio_S31` project identifier for direct TF-card OTA compatibility with existing kiikoread installations; not an official Metalio release.
 
-[简体中文](README.md) · [Web installer](https://kiikoread.com/?device=metalio#flash-action)
+[简体中文](README.md) · [Web installer](https://burner.cloudzao.com/zh/registry)
 
 ## Features & Enhancements (v1.0.2)
 
@@ -33,7 +33,7 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, 
 
 ### TF Card Update Guide (Recommended)
 
-> **Prerequisite**: Your device must already have a compatible **kiikoread Metalio S31 base** installed. If you are still on stock vendor firmware, install kiikoread first via the [official web installer](https://kiikoread.com/?device=metalio#flash-action) or a full 4-file serial flash — **never flash a single application `.bin` to `0x0`**.
+> **Prerequisite**: Your device must already have a compatible **kiikoread Metalio S31 base** installed. If you are still on stock vendor firmware, install Anki&Read first via the [CloudZao Burner Registry](https://burner.cloudzao.com/zh/registry) or a full 4-file serial flash — **never flash a single application `.bin` to `0x0`**.
 
 1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-1.0.2.bin` to `Metalio-S31-update.bin`; for first-time flashing from stock vendor firmware, use `anki-read-metalio47-1.0.2-merged-0x0.bin` at `0x0`).
 2. **Copy to TF card root**: Place `Metalio-S31-update.bin` in the root directory of your TF card (`/sdcard/Metalio-S31-update.bin`, not inside a subfolder).
@@ -75,7 +75,7 @@ Special thanks to the original authors and upstream projects that made this poss
 
 ## Current official release: rc104
 
-- [Web installer and version selection](https://kiikoread.com/?device=metalio&version=rc104#flash-action)
+- [Web installer and version selection](https://burner.cloudzao.com/zh/registry)
 - [rc104 application, TF/USB packages and SHA-256](https://github.com/wegooo-cell/read-pico-reader/releases/tag/metalio-s31-v0.3.3-rc104)
 - [Changelog](docs/CHANGELOG.md) · [Board and build documentation](docs/BOARDS.md)
 
@@ -103,7 +103,7 @@ Horizontal TXT/EPUB reading uses bounded Liang/TeX en-US pattern hyphenation and
 
 ## Install and update
 
-Open the [official installer](https://kiikoread.com/?device=metalio#flash-action) in desktop Chrome or Edge and select **Metalio EINK 4 Plus**.
+Open the [CloudZao Burner Registry](https://burner.cloudzao.com/zh/registry) in desktop Chrome or Edge and select **Metalio E-Ink4 Plus**.
 
 **First installation requires restoring the official Metalio firmware and entering BOOT from that firmware.** A compatible existing kiikoread base can update directly. The installer defaults to preserving settings, offers optional data clearing, retains TF files and creates no pre-flash backup.
 
