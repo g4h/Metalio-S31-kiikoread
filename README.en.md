@@ -44,6 +44,8 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, 
 
 ### Creating & Installing Anki Decks (.kanki)
 
+> **Ready-to-use sample deck**: You can download [`coca20000.kanki`](https://github.com/g4h/Metalio-S31-kiikoread/releases/download/v1.0.2/coca20000.kanki) (~197 MB, includes offline audio) directly from [Releases (v1.0.2)](https://github.com/g4h/Metalio-S31-kiikoread/releases/tag/v1.0.2) and copy it into `/anki/` on your TF card (`/sdcard/anki/coca20000.kanki`) to start studying immediately under **Home → Anki**.
+
 1. **Prepare an `.apkg` deck**: In Anki Desktop, select your deck and choose **File → Export**, format **Anki Deck Package (`.apkg`)**; check **Include media** if you want offline word pronunciation audio.
 2. **Install Python dependencies on PC** (Python 3.10+):
    ```bash

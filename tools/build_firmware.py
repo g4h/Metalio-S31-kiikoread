@@ -171,9 +171,10 @@ def export(build, output, board):
               'requires_bootloader_update': bool(early_key),
               'built': True, 'device_flashed': False, 'published': False}
     (output / 'verification.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+    zip_skip = {f"kiikoread-{board}-{identity['version']}.bin", 'Metalio-S31-update.bin'}
     with zipfile.ZipFile(output.parent / f"kiikoread-{board}-{identity['version']}-USB.zip", 'w', zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(output.iterdir()):
-            if path.is_file():
+            if path.is_file() and path.name not in zip_skip:
                 archive.write(path, path.name)
     return result
 

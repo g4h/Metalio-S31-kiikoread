@@ -44,6 +44,8 @@
 
 ### 如何自己制作 Anki 词库（.kanki）与存放位置
 
+> **开箱即用示例词库**：可直接从本仓库 [Releases (v1.0.2)](https://github.com/g4h/Metalio-S31-kiikoread/releases/tag/v1.0.2) 下载示例词库 [`coca20000.kanki`](https://github.com/g4h/Metalio-S31-kiikoread/releases/download/v1.0.2/coca20000.kanki)（含离线语音，约 197 MB），拷贝到 TF 卡 `anki` 目录（即 `/sdcard/anki/coca20000.kanki`）即可直接在「首页 → 背单词」中使用。
+
 1. **准备 `.apkg` 词库**：在电脑端 Anki（Anki Desktop）中选择需要导出的牌组，点击 **文件 → 导出**，导出格式选择 **Anki 牌组包（`.apkg`）**；如果需要离线单词发音，请勾选 **包含媒体（Include media）**。
 2. **安装电脑端转换依赖**（Python 3.10+）：
    ```bash
