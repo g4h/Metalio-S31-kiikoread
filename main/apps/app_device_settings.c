@@ -82,7 +82,6 @@ static ui_online_fonts_t s_online_fonts;
 #include "book_store.h"
 #include "book_cover.h"
 #include "ota_update.h"
-#include "ota_online.h"
 #include "esp_app_desc.h"
 #include "esp_attr.h"
 #include "esp_system.h"
@@ -99,6 +98,7 @@ static ui_online_fonts_t s_online_fonts;
 
 static void fit_value(char *value, int width);
 static void settings_card(uint8_t *fb, EpdRect rect, int radius, uint8_t fill, uint8_t edge);
+static void settings_divider(uint8_t *fb, int y, int x, int width);
 static char s_notice[96];
 typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_TIME,
                SETTINGS_TIME_EDIT, SETTINGS_SHELF_STYLE, SETTINGS_SYSTEM_FONT,
@@ -114,15 +114,22 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_TIME,
 #else
                SETTINGS_POWER_SLEEP, SETTINGS_AUTO_LOCK, SETTINGS_PROFILE, SETTINGS_AVATAR,
 #endif
-               SETTINGS_BLUETOOTH, SETTINGS_BLE_SCAN, SETTINGS_ADVANCED,
+               SETTINGS_BLUETOOTH, SETTINGS_BLE_SCAN,
+               SETTINGS_CAT_CONNECT, SETTINGS_CAT_DISPLAY, SETTINGS_CAT_APPEARANCE,
+               SETTINGS_CAT_POWER, SETTINGS_CAT_SYSTEM, SETTINGS_CAT_MAINT,
 #if KIIKO_BOARD_METALIO47
-               SETTINGS_LOCK_PIN, SETTINGS_PIN_ENTRY, SETTINGS_TEXT_EDIT, SETTINGS_FRONTLIGHT } settings_page_t;
+               SETTINGS_LOCK_PIN, SETTINGS_PIN_ENTRY, SETTINGS_TEXT_EDIT, SETTINGS_FRONTLIGHT,
+               SETTINGS_KEY_BINDINGS } settings_page_t;
 #else
                SETTINGS_LOCK_PIN, SETTINGS_PIN_ENTRY, SETTINGS_TEXT_EDIT } settings_page_t;
 #endif
 static settings_page_t s_page;
 static settings_page_t s_sub_return_page = SETTINGS_MAIN;
-static int s_adv_scroll;
+static bool settings_is_category_page(settings_page_t page) {
+    return page == SETTINGS_CAT_CONNECT || page == SETTINGS_CAT_DISPLAY ||
+           page == SETTINGS_CAT_APPEARANCE || page == SETTINGS_CAT_POWER ||
+           page == SETTINGS_CAT_SYSTEM || page == SETTINGS_CAT_MAINT;
+}
 #if KIIKO_BOARD_METALIO47
 static char s_sd_notice[96];
 static EpdRect sd_recovery_button(void) { return (EpdRect){54,850,576,78}; }
@@ -198,8 +205,8 @@ static app_redraw_t pin_setup_tick(app_ctx_t *ctx) {
 static int s_style_scroll, s_main_scroll;
 // 新样式使用新编号；旧3/4仍退回亚克力，列表保持5。
 // New style gets a new ID; retired3/4 still fall back to acrylic and list remains5.
-static const uint8_t s_shelf_style_ids[] = {1, 2, 6, 5, 7};
-#define SHELF_STYLE_CHOICES 5
+static const uint8_t s_shelf_style_ids[] = {7, 1, 6, 5};
+#define SHELF_STYLE_CHOICES 4
 static bool s_collage_prepare_pending;
 static bool s_scroll_drag_consumed, s_scroll_present_pending;
 // 蓝牙翻页器子页：滚动位置、正在学习哪个动作（0 未学，1 上一页，2 下一页）、提示行。
@@ -223,144 +230,11 @@ static bool s_boot_connected;
 static char s_boot_notice[96];
 #else
 #endif
-static bool s_upgrade_confirm, s_upgrade_online, s_local_pending, s_upgrade_restart;
+static bool s_upgrade_confirm, s_local_pending, s_upgrade_restart;
 static pico_ota_info_t s_local_update;
-static EXT_RAM_BSS_ATTR pico_update_status_t s_update;
 static char s_upgrade_notice[96];
-static uint32_t s_update_drawn_percent, s_update_drawn_at;
-static pico_update_state_t s_update_drawn_state;
-static bool s_update_drawn_busy, s_upgrade_offer_pending;
-typedef enum { UPGRADE_JOB_NONE, UPGRADE_JOB_CHECK, UPGRADE_JOB_DOWNLOAD } upgrade_job_t;
-static upgrade_job_t s_upgrade_job;
-static int s_upgrade_bar_width;
-static uint32_t upgrade_percent(void) {
-    uint32_t percent = s_update.release.size ? (uint64_t)s_update.received * 100 / s_update.release.size : 0;
-    return percent > 100 ? 100 : percent;
-}
-static void upgrade_remember(uint32_t now) {
-    s_update_drawn_state = s_update.state;
-    s_update_drawn_busy = s_update.busy;
-    s_update_drawn_percent = upgrade_percent();
-    s_update_drawn_at = now;
-}
-// 结果等任务收尾后一次显示；进度只在五秒且增长五个百分点后补画新增像素。
-// Show results once after worker cleanup; append progress after five seconds and five percentage points.
-static app_redraw_t upgrade_status_redraw(uint32_t now) {
-    bool downloading = s_update.state == PICO_UPDATE_DOWNLOADING;
-    if (s_update.busy && s_update.state != PICO_UPDATE_CHECKING && !downloading)
-        return APP_REDRAW_NONE;
-    bool offer = s_upgrade_offer_pending && !s_update.busy && s_update.state == PICO_UPDATE_AVAILABLE;
-    if (offer) {
-        s_upgrade_offer_pending = false;
-        s_upgrade_confirm = s_upgrade_online = true;
-    } else if (!s_update.busy) s_upgrade_offer_pending = false;
-    if (offer || s_update.state != s_update_drawn_state || s_update.busy != s_update_drawn_busy) {
-        upgrade_remember(now);
-        return APP_REDRAW_PAGE;
-    }
-    uint32_t percent = upgrade_percent();
-    if (downloading && percent >= s_update_drawn_percent + 5 && now - s_update_drawn_at >= 5000) {
-        upgrade_remember(now);
-        return APP_REDRAW_AREA;
-    }
-    return APP_REDRAW_NONE;
-}
-static EpdRect upgrade_progress_area(void) { return (EpdRect){52, 468, 580, 64}; }
-static void draw_upgrade_percent(uint8_t *fb) {
-    uint32_t percent = upgrade_percent();
-    EpdRect number = {496, 472, 132, 42};
-    ui_fill_rect_fast(number, UI_GRAY_WHITE, fb);
-    char progress[32]; snprintf(progress, sizeof(progress), "%lu%%", (unsigned long)percent);
-    ui_text_fixed(fb, 624, 477, 26, progress, EPD_DRAW_ALIGN_RIGHT, false);
-    ui_image_bw_rect(fb, number);
-}
-static void draw_upgrade_progress(uint8_t *fb) {
-    ui_fill_rect_fast(upgrade_progress_area(), UI_GRAY_WHITE, fb);
-    draw_upgrade_percent(fb);
-    ui_fill_rect_fast((EpdRect){60, 518, 564, 10}, UI_GRAY_BLACK, fb);
-    ui_fill_rect_fast((EpdRect){61, 519, 562, 8}, UI_GRAY_WHITE, fb);
-    s_upgrade_bar_width = (int)(562 * upgrade_percent() / 100);
-    if (s_upgrade_bar_width)
-        ui_fill_rect_fast((EpdRect){61, 519, s_upgrade_bar_width, 8}, UI_GRAY_BLACK, fb);
-}
-static void draw_upgrade_progress_delta(uint8_t *fb) {
-    int width = (int)(562 * upgrade_percent() / 100);
-    if (width <= s_upgrade_bar_width) return;
-    draw_upgrade_percent(fb);
-    ui_fill_rect_fast((EpdRect){61 + s_upgrade_bar_width, 519, width - s_upgrade_bar_width, 8}, UI_GRAY_BLACK, fb);
-    s_upgrade_bar_width = width;
-}
-// 排队时只改 UI 快照；本次画面推送结束后的 tick 才启动 TLS/擦写。
-// Scheduling changes only the UI snapshot; start TLS/flash on the tick after its presentation.
-static void upgrade_schedule(bool downloading, uint32_t now) {
-    s_upgrade_job = downloading ? UPGRADE_JOB_DOWNLOAD : UPGRADE_JOB_CHECK;
-    s_update.state = downloading ? PICO_UPDATE_DOWNLOADING : PICO_UPDATE_CHECKING;
-    s_update.busy = true;
-    s_update.received = 0;
-    snprintf(s_update.message, sizeof(s_update.message), "%s", downloading
-        ? "正在下载，短暂断网会自动重连" : "正在连接并检查更新");
-    s_upgrade_offer_pending = !downloading;
-    upgrade_remember(now);
-}
-static app_redraw_t upgrade_start_pending(void) {
-    bool downloading = s_upgrade_job == UPGRADE_JOB_DOWNLOAD;
-    s_upgrade_job = UPGRADE_JOB_NONE;
-    app_home_cover_mode_changed();
-    app_book_cover_mode_changed();
-    esp_err_t error = downloading ? pico_online_download() : pico_online_check();
-    pico_online_get_status(&s_update);
-    if (error == ESP_OK) return APP_REDRAW_NONE;
-    s_upgrade_offer_pending = false;
-    s_update.busy = false;
-    if (s_update.state != PICO_UPDATE_FAILED) s_update.message[0] = 0;
-    s_update.state = PICO_UPDATE_FAILED;
-    if (!s_update.message[0]) snprintf(s_update.message, sizeof(s_update.message), "无法开始升级，请退出传书后重试");
-    snprintf(s_upgrade_notice, sizeof(s_upgrade_notice), "%s", s_update.message);
-    return APP_REDRAW_PAGE;
-}
-// 日志按 UTF-8 字符和实际字宽换行，限制六行，不影响下载时的局部刷新。
-// Wrap notes on UTF-8 boundaries using measured widths; cap at six lines without changing download refreshes.
-static bool upgrade_note_line(const char **cursor, char *line, size_t capacity) {
-    if (!cursor || !*cursor || !line || capacity < 5) return false;
-    const char *p = *cursor;
-    while (*p && (strchr("\r\n\t ;", *p) || !strncmp(p, "；", 3)))
-        p += !strncmp(p, "；", 3) ? 3 : 1;
-    size_t used = 0;
-    line[0] = 0;
-    while (*p && !strchr("\r\n;", *p) && strncmp(p, "；", 3)) {
-        unsigned char lead = (unsigned char)*p;
-        size_t bytes = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
-        if (bytes > strlen(p) || used + bytes >= capacity) break;
-        memcpy(line + used, p, bytes);
-        line[used + bytes] = 0;
-        if (used && ui_text_fixed_width_px(26, line) > 540) { line[used] = 0; break; }
-        used += bytes;
-        p += bytes;
-    }
-    *cursor = p;
-    return used != 0;
-}
-static void draw_upgrade_notes(uint8_t *fb) {
-    const char *cursor = s_update.release.notes;
-    char line[sizeof(s_update.release.notes)];
-    if (!*cursor) {
-        ui_text_fixed(fb, 60, 530, 26, "本次更新暂无说明", EPD_DRAW_ALIGN_LEFT, false);
-        return;
-    }
-    for (int row = 0; row < 6 && upgrade_note_line(&cursor, line, sizeof(line)); ++row) {
-        if (row == 5 && *cursor) {
-            size_t used = strlen(line);
-            while (used && (used + 4 > sizeof(line) || ui_text_fixed_width_px(26, line) > 514)) {
-                do { --used; } while (used && ((unsigned char)line[used] & 0xc0) == 0x80);
-                line[used] = 0;
-            }
-            memcpy(line + used, "…", 4);
-        }
-        ui_text_fixed(fb, 60, 530 + row * 38, 26, line, EPD_DRAW_ALIGN_LEFT, false);
-    }
-}
-static EpdRect upgrade_confirm_button(bool online, bool accept) {
-    return (EpdRect){accept ? 364 : 60, online ? 842 : 613, 260, 64};
+static EpdRect upgrade_confirm_button(bool accept) {
+    return (EpdRect){accept ? 364 : 60, 613, 260, 64};
 }
 #if KIIKO_BOARD_METALIO47
 // 中文：本地TF升级与显示同属UI任务；先归还缓存并关面板轨，再擦写应用槽。
@@ -380,12 +254,7 @@ static esp_err_t install_local_update(void) {
 #endif
 static void upgrade_open(void) {
     (void)pico_ota_inspect(PICO_OTA_UPDATE_PATH, &s_local_update);
-    pico_online_get_status(&s_update);
     s_upgrade_confirm = s_local_pending = s_upgrade_restart = false;
-    s_upgrade_offer_pending = false;
-    s_upgrade_job = UPGRADE_JOB_NONE;
-    s_upgrade_bar_width = 0;
-    upgrade_remember(esp_timer_get_time() / 1000);
     s_upgrade_notice[0] = 0;
     s_page = SETTINGS_UPGRADE;
 }
@@ -398,27 +267,11 @@ static int settings_main_row_height(void) {
     return 82;
 }
 #define SETTINGS_ROW_H settings_main_row_height()
-#if KIIKO_BOARD_METALIO47
-#define SETTINGS_WIRELESS_ROWS 4
-#else
-#define SETTINGS_WIRELESS_ROWS 3
-#endif
-#define SETTINGS_DISPLAY_ROWS 4
-#define SETTINGS_MAINTENANCE_ROWS 2
-#define SETTINGS_WIRELESS_Y (180 + settings_profile_height() + 77)
-#define SETTINGS_DISPLAY_Y (SETTINGS_WIRELESS_Y + SETTINGS_WIRELESS_ROWS * SETTINGS_ROW_H + 78)
-#define SETTINGS_MAINTENANCE_Y (SETTINGS_DISPLAY_Y + SETTINGS_DISPLAY_ROWS * SETTINGS_ROW_H + 78)
-
-#define SETTINGS_ADV_GENERAL_ROWS 7
-#if KIIKO_BOARD_METALIO47
-#define SETTINGS_ADV_MAINT_ROWS 5
-#else
-#define SETTINGS_ADV_MAINT_ROWS 4
-#endif
-#define SETTINGS_ADV_GENERAL_Y 236
-#define SETTINGS_ADV_MAINT_Y (SETTINGS_ADV_GENERAL_Y + SETTINGS_ADV_GENERAL_ROWS * SETTINGS_ROW_H + 78)
-#define SETTINGS_ADV_SCROLL_MAX \
-    (SETTINGS_ADV_MAINT_Y + SETTINGS_ADV_MAINT_ROWS * SETTINGS_ROW_H - UI_NAV_REFRESH_END + 12)
+#define SETTINGS_MAIN_CAT1_ROWS 3
+#define SETTINGS_MAIN_CAT2_ROWS 3
+#define SETTINGS_MAIN_CAT1_Y (180 + settings_profile_height() + 72)
+#define SETTINGS_MAIN_CAT2_Y (SETTINGS_MAIN_CAT1_Y + SETTINGS_MAIN_CAT1_ROWS * SETTINGS_ROW_H + 74)
+#define SETTINGS_CAT_CARD_Y 248
 // 设置行图标：32 像素盒，在行高 68 里垂直居中；墨色统一，避免一行一个灰度。
 // Setting row icons: a 32 px box centred in the 68 px row with one shared ink level.
 #define SETTINGS_UNLOCK_ICON 18
@@ -428,11 +281,7 @@ static int settings_main_row_height(void) {
 #else
 #define SETTINGS_ICON_INK 0x58
 #endif
-// 主页面滚动上限：把最后一组的最后一行刚好推到导航栏之上，多留 8px 余量。
-// Main-page scroll limit: just enough to bring the last row of the last group above the nav bar,
-// with 8 px to spare.
-#define SETTINGS_SCROLL_MAX \
-    (SETTINGS_MAINTENANCE_Y + SETTINGS_MAINTENANCE_ROWS * SETTINGS_ROW_H - UI_NAV_REFRESH_END + 12)
+#define SETTINGS_SCROLL_MAX 0
 static char s_editor[96], s_editor_notice[80];
 static ui_text_edit_t s_editor_input;
 static bool s_editor_signature;
@@ -501,6 +350,113 @@ static void draw_system_font_sync(uint8_t *fb) {
         ui_text_fixed_vc(fb,r.x+r.width/2,r.y+r.height/2,25,i ? "同步阅读字体" : "仅系统字体",EPD_DRAW_ALIGN_CENTER,i);
     }
 }
+#if KIIKO_BOARD_METALIO47
+typedef enum {
+    KEY_PICK_NONE = 0,
+    KEY_PICK_AI_SHORT,
+    KEY_PICK_AI_LONG,
+    KEY_PICK_PWR_SHORT,
+    KEY_PICK_PWR_LONG,
+} key_picker_kind_t;
+static key_picker_kind_t s_key_picker;
+typedef struct {
+    const char *title;
+    const char *const *names;
+    int count;
+    int current;
+} key_picker_spec_t;
+static const char *const k_ai_short_names[APP_AI_ACTION_COUNT] = {
+    "全刷一次", "书签开关", "前光开关", "返回首页",
+    "不设功能", "打开背单词", "打开书架", "锁屏休眠",
+    "下翻页", "上翻页",
+};
+static const char *const k_ai_long_names[APP_AI_LONG_COUNT] = {
+    "快捷键菜单", "全刷一次", "前光开关", "返回首页",
+    "打开背单词", "打开书架", "锁屏休眠", "不设功能",
+};
+static const char *const k_pwr_short_names[APP_PWR_SHORT_COUNT] = {
+    "锁屏休眠", "前光开关", "全刷一次", "返回首页", "打开背单词",
+    "下翻页", "上翻页", "不设功能",
+};
+static const char *const k_pwr_long_names[APP_PWR_LONG_COUNT] = {
+    "电源菜单", "直接关机", "锁屏休眠", "前光开关", "不设功能",
+};
+static key_picker_spec_t key_picker_spec(key_picker_kind_t kind) {
+    switch (kind) {
+        case KEY_PICK_AI_SHORT: {
+            int cur = (int)app_settings_ai_short();
+            return (key_picker_spec_t){"AI 键 · 短按功能", k_ai_short_names, APP_AI_ACTION_COUNT,
+                                       (unsigned)cur < APP_AI_ACTION_COUNT ? cur : 0};
+        }
+        case KEY_PICK_AI_LONG: {
+            int cur = (int)app_settings_ai_long();
+            return (key_picker_spec_t){"AI 键 · 长按功能", k_ai_long_names, APP_AI_LONG_COUNT,
+                                       (unsigned)cur < APP_AI_LONG_COUNT ? cur : 0};
+        }
+        case KEY_PICK_PWR_SHORT: {
+            int cur = (int)app_settings_power_short();
+            return (key_picker_spec_t){"电源键 · 短按功能", k_pwr_short_names, APP_PWR_SHORT_COUNT,
+                                       (unsigned)cur < APP_PWR_SHORT_COUNT ? cur : 0};
+        }
+        case KEY_PICK_PWR_LONG: {
+            int cur = (int)app_settings_power_long();
+            return (key_picker_spec_t){"电源键 · 长按功能", k_pwr_long_names, APP_PWR_LONG_COUNT,
+                                       (unsigned)cur < APP_PWR_LONG_COUNT ? cur : 0};
+        }
+        default:
+            return (key_picker_spec_t){NULL, NULL, 0, 0};
+    }
+}
+static void key_picker_layout(int count, EpdRect *card, int *list_y, int *row_h) {
+    int rh = count > 8 ? 72 : 78;
+    int header_h = 84;
+    int h = header_h + count * rh + 18;
+    int y = 610 - h / 2;
+    if (y < 180) y = 180;
+    if (y + h > 1066) y = 1066 - h;
+    *card = (EpdRect){64, y, 556, h};
+    *list_y = y + header_h;
+    *row_h = rh;
+}
+static void key_picker_apply(key_picker_kind_t kind, int index) {
+    if (kind == KEY_PICK_AI_SHORT) (void)app_settings_set_ai_short((app_ai_action_t)index);
+    else if (kind == KEY_PICK_AI_LONG) (void)app_settings_set_ai_long((app_ai_long_action_t)index);
+    else if (kind == KEY_PICK_PWR_SHORT) (void)app_settings_set_power_short((app_power_short_action_t)index);
+    else if (kind == KEY_PICK_PWR_LONG) (void)app_settings_set_power_long((app_power_long_action_t)index);
+}
+static void draw_key_picker(uint8_t *fb) {
+    key_picker_spec_t spec = key_picker_spec(s_key_picker);
+    if (!spec.names || spec.count <= 0) return;
+    EpdRect card;
+    int list_y = 0, row_h = 0;
+    key_picker_layout(spec.count, &card, &list_y, &row_h);
+    ui_fill_round_rect(fb, (EpdRect){card.x + 8, card.y + 8, card.width, card.height}, 24, UI_GRAY_BLACK);
+    ui_fill_round_rect(fb, card, 24, UI_GRAY_WHITE);
+    ui_draw_round_rect(fb, card, 24, UI_GRAY_BLACK);
+    ui_draw_round_rect(fb, (EpdRect){card.x + 1, card.y + 1, card.width - 2, card.height - 2}, 23, UI_GRAY_BLACK);
+    ui_text_vc(fb, card.x + 28, card.y + 42, 26, spec.title, EPD_DRAW_ALIGN_LEFT, false);
+    EpdRect close_btn = {card.x + card.width - 104, card.y + 20, 80, 44};
+    ui_draw_round_rect(fb, close_btn, 14, UI_GRAY_BLACK);
+    ui_text_vc(fb, close_btn.x + close_btn.width / 2, close_btn.y + close_btn.height / 2,
+               20, "取消", EPD_DRAW_ALIGN_CENTER, false);
+    settings_divider(fb, list_y - 2, card.x + 20, card.width - 40);
+    for (int i = 0; i < spec.count; ++i) {
+        int ry = list_y + i * row_h;
+        int cy = ry + row_h / 2;
+        bool active = (i == spec.current);
+        if (i > 0 && !active && i - 1 != spec.current)
+            settings_divider(fb, ry, card.x + 28, card.width - 56);
+        if (active) {
+            ui_fill_round_rect(fb, (EpdRect){card.x + 18, ry + 5, card.width - 36, row_h - 10}, 14, UI_GRAY_BLACK);
+            ui_text_vc(fb, card.x + 36, cy, 24, spec.names[i], EPD_DRAW_ALIGN_LEFT, true);
+            epd_fill_circle(card.x + card.width - 44, cy, 7, UI_GRAY_WHITE, fb);
+        } else {
+            ui_text_vc(fb, card.x + 36, cy, 24, spec.names[i], EPD_DRAW_ALIGN_LEFT, false);
+            epd_draw_circle(card.x + card.width - 44, cy, 7, UI_GRAY_BLACK, fb);
+        }
+    }
+}
+#endif
 static int s_year, s_month, s_day, s_hour, s_minute;
 #define WALLPAPER_MAX 64
 typedef struct { char path[288]; char name[96]; } wallpaper_item_t;
@@ -657,7 +613,9 @@ static bool time_save(void) {
 
 #if KIIKO_BOARD_METALIO47
 static bool settings_plain_list(void) {
-    return s_page==SETTINGS_MAIN||s_page==SETTINGS_ADVANCED||s_page==SETTINGS_BLUETOOTH||s_page==SETTINGS_BLE_SCAN;
+    return s_page == SETTINGS_MAIN || settings_is_category_page(s_page) ||
+           s_page == SETTINGS_BLUETOOTH || s_page == SETTINGS_BLE_SCAN ||
+           s_page == SETTINGS_KEY_BINDINGS;
 }
 #endif
 static void settings_card(uint8_t *fb, EpdRect rect, int radius, uint8_t fill, uint8_t edge) {
@@ -667,6 +625,7 @@ static void settings_card(uint8_t *fb, EpdRect rect, int radius, uint8_t fill, u
     if(settings_plain_list()) {
         ui_fill_round_rect(fb,rect,radius,fill<128?UI_GRAY_BLACK:UI_GRAY_WHITE);
         ui_draw_round_rect(fb,rect,radius,UI_GRAY_BLACK);
+        ui_draw_round_rect(fb,ui_inset_rect(rect,1),radius>1?radius-1:0,UI_GRAY_BLACK);
         return;
     }
 #endif
@@ -923,10 +882,10 @@ static void setting_group_at(uint8_t *fb, int title_y, const char *title,
     // 屏外的行不测字、不生成字形；保留卡片边界与原滚动坐标。
     // Skip off-screen glyph work while preserving card boundaries and scroll coordinates.
     if (card_y + count * row_height <= top_clip || title_y >= settings_viewport_end()) return;
-    if (title_y + ui_text_effective_px(20) > top_clip && title_y < settings_viewport_end())
-        ui_text(fb, 42, title_y, 20, title, EPD_DRAW_ALIGN_LEFT, false);
+    if (title_y + ui_text_effective_px(22) > top_clip && title_y < settings_viewport_end())
+        ui_text(fb, 42, title_y, 22, title, EPD_DRAW_ALIGN_LEFT, false);
     settings_card(fb, (EpdRect){36, card_y, 612, count * row_height}, 22,
-                  UI_GRAY_WHITE, 0x70);
+                  UI_GRAY_WHITE, 0x30);
     for (int i = 0; i < count; ++i) {
         int y = card_y + i * row_height;
         if (y + row_height <= top_clip || y >= settings_viewport_end()) continue;
@@ -938,12 +897,28 @@ static void setting_group_at(uint8_t *fb, int title_y, const char *title,
             continue;
         }
         char shown[128]; snprintf(shown,sizeof(shown),"%s",values[i]);
-        int value_width = 594 - 100 - 20 - ui_text_fixed_width_px(ui_text_effective_px(25),labels[i]);
-        if (value_width > 215) value_width = 215;
+        int value_width = 598 - 100 - 44 - ui_text_fixed_width_px(ui_text_effective_px(25),labels[i]);
+        if (value_width > 200) value_width = 200;
         if (value_width < 0) value_width = 0;
         fit_value(shown,value_width);
         ui_text_vc(fb,100,y+row_height/2,25,labels[i],EPD_DRAW_ALIGN_LEFT,false);
-        ui_text_vc(fb,594,y+row_height/2,20,shown,EPD_DRAW_ALIGN_RIGHT,false);
+        if (shown[0]) {
+            int tw = ui_text_fixed_width_px(ui_text_effective_px(20), shown);
+            int pill_w = tw + 28;
+            if (pill_w > 228) pill_w = 228;
+            EpdRect pill = {598 - pill_w, y + row_height / 2 - 19, pill_w, 38};
+#if KIIKO_BOARD_METALIO47
+            if (settings_plain_list()) {
+                ui_fill_round_rect(fb, pill, 19, UI_GRAY_WHITE);
+                ui_draw_round_rect(fb, pill, 19, 0x30);
+            } else {
+                ui_fill_round_rect(fb, pill, 19, 0xe8);
+            }
+#else
+            ui_fill_round_rect(fb, pill, 19, 0xe8);
+#endif
+            ui_text_vc(fb, pill.x + pill.width / 2, y + row_height / 2, 20, shown, EPD_DRAW_ALIGN_CENTER, false);
+        }
         // 导航是图标，不依赖用户字体是否包含 › 字形，也不会被截短掉。
         // Navigation is an icon, independent of the font cmap and value truncation.
         ui_draw_icon(fb,625,y+row_height/2,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
@@ -1139,8 +1114,8 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
         return;
     }
     if (s_page == SETTINGS_SHELF_STYLE) {
-        static const char *const styles[] = {"深色书轨", "亚克力书架", "液态玻璃书架", "列表书架", "纯文字书架"};
-        static const char *const descriptions[] = {"每页 9 本", "每页 9 本", "薄玻璃挡条 · 每页 9 本", "作者与进度 · 每页 4 本", "无封面纯文字 · 每页 9 本"};
+        static const char *const styles[] = {"纯文字书架", "深色书轨", "液态玻璃书架", "列表书架"};
+        static const char *const descriptions[] = {"无封面纯文字 · 每页 9 本", "每页 9 本", "薄玻璃挡条 · 每页 9 本", "作者与进度 · 每页 4 本"};
         for (int i = 0; i < SHELF_STYLE_CHOICES; ++i) {
             int y = 263 + i * 253 - s_style_scroll;
             if (y + 230 < 242 || y >= settings_viewport_end()) continue;
@@ -1535,47 +1510,27 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
         ui_text(fb, 60, 224, 22, "当前版本", EPD_DRAW_ALIGN_LEFT, false);
         ui_text(fb, 60, 264, 29, esp_app_get_description()->version, EPD_DRAW_ALIGN_LEFT, false);
         if (s_upgrade_confirm) {
-            settings_card(fb, (EpdRect){36, 356, 612, s_upgrade_online ? 574 : 344}, 22, UI_GRAY_WHITE, 0x70);
-            ui_text_fixed(fb, 60, 383, 31, s_upgrade_online ? "发现新版本" : "确认 TF 卡升级", EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_fixed(fb, 60, 447, 28, s_upgrade_online ? s_update.release.version : s_local_update.candidate_version,
-                    EPD_DRAW_ALIGN_LEFT, false);
-            if (s_upgrade_online) {
-                ui_text_fixed(fb, 60, 494, 26, "本次更新", EPD_DRAW_ALIGN_LEFT, false);
-                draw_upgrade_notes(fb);
-            }
-            ui_text_fixed(fb, 60, s_upgrade_online ? 770 : 513, 24, "升级期间请保持供电", EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_fixed(fb, 60, s_upgrade_online ? 806 : 560, 23, "设置、阅读记录与 TF 卡文件保留", EPD_DRAW_ALIGN_LEFT, false);
-            ui_draw_button(fb, upgrade_confirm_button(s_upgrade_online, false), s_upgrade_online ? "稍后" : "取消", false);
-            ui_draw_button(fb, upgrade_confirm_button(s_upgrade_online, true), s_upgrade_online ? "开始更新" : "确认升级", true);
+            settings_card(fb, (EpdRect){36, 356, 612, 344}, 22, UI_GRAY_WHITE, 0x70);
+            ui_text_fixed(fb, 60, 383, 31, "确认 TF 卡升级", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_fixed(fb, 60, 447, 28, s_local_update.candidate_version, EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_fixed(fb, 60, 513, 24, "升级期间请保持供电", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_fixed(fb, 60, 560, 23, "设置、阅读记录与 TF 卡文件保留", EPD_DRAW_ALIGN_LEFT, false);
+            ui_draw_button(fb, upgrade_confirm_button(false), "取消", false);
+            ui_draw_button(fb, upgrade_confirm_button(true), "确认升级", true);
         } else {
-            settings_card(fb, (EpdRect){36, 356, 612, 278}, 22, UI_GRAY_WHITE, 0x70);
-            ui_text(fb, 60, 383, 29, "联网 OTA", EPD_DRAW_ALIGN_LEFT, false);
-            char detail[96];
+            settings_card(fb, (EpdRect){36, 356, 612, 262}, 22, UI_GRAY_WHITE, 0x70);
+            ui_text(fb, 60, 383, 29, "TF 卡升级", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text(fb, 60, 433, 23, "升级包放在 TF 卡根目录", EPD_DRAW_ALIGN_LEFT, false);
 #if KIIKO_BOARD_METALIO47
-            snprintf(detail, sizeof(detail), "%s", s_update.message[0] ? s_update.message : "连接 WiFi，优先检查 GitHub 新版本");
+            ui_text(fb, 60, 480, 21, s_local_update.ready ? s_local_update.candidate_version : "放入 Metalio-S31-update.bin", EPD_DRAW_ALIGN_LEFT, false);
 #else
-            snprintf(detail, sizeof(detail), "%s", s_update.message[0] ? s_update.message : "连接 WiFi，检查官网发布的新版本");
+            ui_text(fb, 60, 480, 21, s_local_update.ready ? s_local_update.candidate_version : "把官网升级包放入 TF 卡根目录", EPD_DRAW_ALIGN_LEFT, false);
 #endif
-            fit_value(detail, 540);
-            ui_text(fb, 60, 436, 21, detail, EPD_DRAW_ALIGN_LEFT, false);
-            if (s_update.state == PICO_UPDATE_AVAILABLE)
-                ui_text(fb, 60, 477, 24, s_update.release.version, EPD_DRAW_ALIGN_LEFT, false);
-            if (s_update.state == PICO_UPDATE_DOWNLOADING) draw_upgrade_progress(fb);
-            ui_draw_button(fb, (EpdRect){60, 550, 564, 62}, s_update.busy ? "取消联网更新" :
-                s_update.state == PICO_UPDATE_AVAILABLE ? "开始更新" : "检查更新", s_update.state == PICO_UPDATE_AVAILABLE);
-            settings_card(fb, (EpdRect){36, 662, 612, 262}, 22, UI_GRAY_WHITE, 0x70);
-            ui_text(fb, 60, 689, 29, "TF 卡升级", EPD_DRAW_ALIGN_LEFT, false);
-            ui_text(fb, 60, 739, 23, "升级包放在 TF 卡根目录", EPD_DRAW_ALIGN_LEFT, false);
-#if KIIKO_BOARD_METALIO47
-            ui_text(fb, 60, 786, 21, s_local_update.ready ? s_local_update.candidate_version : "放入 Metalio-S31-update.bin", EPD_DRAW_ALIGN_LEFT, false);
-#else
-            ui_text(fb, 60, 786, 21, s_local_update.ready ? s_local_update.candidate_version : "把官网升级包放入 TF 卡根目录", EPD_DRAW_ALIGN_LEFT, false);
-#endif
-            ui_draw_button(fb, (EpdRect){60, 840, 564, 62}, s_local_pending ? "正在安装，请勿断电" :
+            ui_draw_button(fb, (EpdRect){60, 534, 564, 62}, s_local_pending ? "正在安装，请勿断电" :
                 s_local_update.ready ? "安装 TF 卡升级包" : "重新检查 TF 卡", s_local_update.ready);
         }
-        if (s_upgrade_notice[0]) ui_text(fb, 48, 957, 21, s_upgrade_notice, EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 48, 1010, 20, "首次安装或修复，请通过官网完整刷机", EPD_DRAW_ALIGN_LEFT, false);
+        if (s_upgrade_notice[0]) ui_text(fb, 48, 650, 21, s_upgrade_notice, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, 48, 703, 20, "首次安装或修复，请通过官网完整刷机", EPD_DRAW_ALIGN_LEFT, false);
         settings_navigation(fb);
         return;
     }
@@ -1722,7 +1677,7 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
 #endif
         if (!avatar_ok) {
             ui_fill_round_rect(fb,(EpdRect){57,avatar_y,82,82},20,0x30);
-            ui_text_fixed_vc(fb,98,avatar_y+41,49,"K",EPD_DRAW_ALIGN_CENTER,true);
+            ui_text_fixed_vc(fb,98,avatar_y+41,49,"A",EPD_DRAW_ALIGN_CENTER,true);
         }
         char name[64];snprintf(name,sizeof(name),"%s",app_settings_device_name());
         int width=588-ui_text_fixed_width_px(ui_text_effective_px(20),"编辑")-188;
@@ -1733,88 +1688,208 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
         ui_text_vc(fb,588,profile_y+53,20,"编辑",EPD_DRAW_ALIGN_RIGHT,false);
         ui_draw_icon(fb,625,profile_y+profile_h/2,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
     }
-    if (s_page == SETTINGS_ADVANCED) {
-        char contrast[24], idle[24], signature[96];
-        snprintf(contrast, sizeof(contrast), "%u%%", app_settings_system_contrast());
-        unsigned minutes = app_settings_auto_lock_minutes();
-        if (minutes) snprintf(idle, sizeof(idle), "%u 分钟", minutes);
-        else strcpy(idle, "关闭");
-        snprintf(signature, sizeof(signature), "%s",
-                 app_settings_status_signature()[0] ? app_settings_status_signature() : "未设置");
-        const char *adv_labels[] = {
-            "日期与时间", "自动休眠锁屏", "双击解锁", "锁屏密码",
-            "系统对比度", "首页强刷", "状态栏签名",
-        };
-        const char *adv_values[] = {
-            "设置", idle, "", lock_pin_enabled() ? "已开启" : "已关闭",
-            contrast, app_settings_home_full_refresh() ? "开启" : "关闭", signature,
-        };
-        const int adv_icons[] = {6, 14, SETTINGS_UNLOCK_ICON, 16, 7, 11, 10};
-        setting_group_at(fb, SETTINGS_ADV_GENERAL_Y - 49, "时间、显示与锁屏", SETTINGS_ADV_GENERAL_Y,
-                         s_adv_scroll, 190, adv_icons, adv_labels, adv_values, SETTINGS_ADV_GENERAL_ROWS);
 #if KIIKO_BOARD_METALIO47
-        const char *maint_labels[] = {"内存卡恢复", "保存与恢复", "屏幕修复", "BOOT 刷机", "恢复出厂设置"};
-        const char *maint_values[] = {"挂卡与字体", "配置", "清除条纹", "电脑刷机", "重置系统"};
-        const int maint_icons[] = {11, 8, 17, 13, 11};
-#else
-        const char *maint_labels[] = {"保存与恢复", "屏幕修复", "BOOT 刷机", "恢复出厂设置"};
-        const char *maint_values[] = {"配置", "清除条纹", "电脑刷机", "重置系统"};
-        const int maint_icons[] = {8, 17, 13, 11};
-#endif
-        setting_group_at(fb, SETTINGS_ADV_MAINT_Y - 49, "维护与重置", SETTINGS_ADV_MAINT_Y,
-                         s_adv_scroll, 190, maint_icons, maint_labels, maint_values, SETTINGS_ADV_MAINT_ROWS);
+    if (s_page == SETTINGS_KEY_BINDINGS) {
+        key_picker_spec_t ai_short = key_picker_spec(KEY_PICK_AI_SHORT);
+        key_picker_spec_t ai_long = key_picker_spec(KEY_PICK_AI_LONG);
+        key_picker_spec_t pwr_short = key_picker_spec(KEY_PICK_PWR_SHORT);
+        key_picker_spec_t pwr_long = key_picker_spec(KEY_PICK_PWR_LONG);
+        const char *ai_labels[] = {"短按功能", "长按功能"};
+        const char *ai_values[] = {
+            ai_short.names[ai_short.current],
+            ai_long.names[ai_long.current],
+        };
+        const int ai_icons[] = {15, 15};
+        setting_group_at(fb, 200, "AI 键（侧面）", 248, 0, 190, ai_icons, ai_labels, ai_values, 2);
+
+        const char *pwr_labels[] = {"短按功能", "长按功能", "双击唤醒"};
+        const char *pwr_values[] = {
+            pwr_short.names[pwr_short.current],
+            pwr_long.names[pwr_long.current],
+            "",
+        };
+        const int pwr_icons[] = {9, 9, SETTINGS_UNLOCK_ICON};
+        setting_group_at(fb, 446, "电源键", 494, 0, 190, pwr_icons, pwr_labels, pwr_values, 3);
+
+        ui_text(fb, 42, 768, 21, "点击对应行从列表选择功能，即时生效", EPD_DRAW_ALIGN_LEFT, false);
+        EpdRect rst = {36, 976, 612, 76};
+        settings_card(fb, rst, 22, UI_GRAY_WHITE, UI_GRAY_BLACK);
+        ui_text_vc(fb, rst.x + rst.width / 2, rst.y + rst.height / 2, 26, "恢复默认按键", EPD_DRAW_ALIGN_CENTER, false);
+
         ui_fill_rect_fast((EpdRect){0, 0, UI_LOCK_WIDTH, 190}, UI_GRAY_WHITE, fb);
         ui_nav_status(fb);
-        back_header(fb, "高级与维护");
+        back_header(fb, "按键功能");
+        if (s_notice[0]) {
+            ui_text_vc(fb, 612, 114, 20, s_notice, EPD_DRAW_ALIGN_RIGHT, false);
+        }
+        if (s_key_picker != KEY_PICK_NONE) draw_key_picker(fb);
+        return;
+    }
+#endif
+    if (settings_is_category_page(s_page)) {
+        const char *cat_title = "";
+        const char *group_title = "";
+        const char *labels[6] = {0};
+        const char *values[6] = {0};
+        int icons[6] = {0};
+        int count = 0;
+
+        char wifi[56];
+        char font_name[96];
+        char contrast[24];
+        char idle[24];
+        char signature[96];
+
+        if (s_page == SETTINGS_CAT_CONNECT) {
+            cat_title = "无线与按键";
+            group_title = "连接与输入";
+            snprintf(wifi, sizeof(wifi), "%s", s_main_wifi_saved ? s_main_wifi : "未配置");
+            labels[count] = "WiFi";
+            values[count] = wifi;
+            icons[count++] = 0;
+            labels[count] = "蓝牙翻页器";
+            values[count] = app_settings_ble_turner() ? "已开启" : "已关闭";
+            icons[count++] = 1;
+#if KIIKO_BOARD_METALIO47
+            labels[count] = "按键功能";
+            values[count] = "AI 键 · 电源键";
+            icons[count++] = 15;
+#endif
+        } else if (s_page == SETTINGS_CAT_DISPLAY) {
+            cat_title = "显示与字体";
+            group_title = "屏幕、字体与刷新";
+            snprintf(font_name, sizeof(font_name), "%s · %u%%",
+                     system_font_label(app_settings_system_font_path()), app_settings_system_font_size());
+            snprintf(contrast, sizeof(contrast), "%u%%", app_settings_system_contrast());
+#if KIIKO_BOARD_METALIO47
+            labels[count] = "前光与振动";
+            values[count] = "亮度与色温";
+            icons[count++] = 7;
+#endif
+            labels[count] = "系统字体";
+            values[count] = font_name;
+            icons[count++] = 2;
+            labels[count] = "主页刷新模式";
+            values[count] = app_settings_main_refresh_mode() == APP_MAIN_REFRESH_FAST ? "快刷"
+                : app_settings_main_refresh_mode() == APP_MAIN_REFRESH_WATER ? "水波纹" : "普通";
+            icons[count++] = 15;
+            labels[count] = "系统对比度";
+            values[count] = contrast;
+            icons[count++] = 7;
+            labels[count] = "首页强刷";
+            values[count] = app_settings_home_full_refresh() ? "开启" : "关闭";
+            icons[count++] = 11;
+        } else if (s_page == SETTINGS_CAT_APPEARANCE) {
+            cat_title = "书架与锁屏";
+            group_title = "界面与个性化";
+            snprintf(signature, sizeof(signature), "%s",
+                     app_settings_status_signature()[0] ? app_settings_status_signature() : "未设置");
+            labels[count] = "书架样式";
+            values[count] = app_settings_shelf_style() == 5 ? "列表书架"
+                : app_settings_shelf_style() == 6 ? "液态玻璃书架"
+                : app_settings_shelf_style() == 1 ? "深色书轨" : "纯文字书架";
+            icons[count++] = 4;
+            labels[count] = "锁屏样式";
+            values[count] = app_settings_lock_style() == 4 ? "时钟锁屏"
+                : app_settings_lock_style() == 3 ? "透明书封"
+                : app_settings_lock_style() == 2 ? "书架拼贴"
+                : app_settings_lock_style() == 1 ? "壁纸" : "阅读票根";
+            icons[count++] = 5;
+            labels[count] = "状态栏签名";
+            values[count] = signature;
+            icons[count++] = 10;
+        } else if (s_page == SETTINGS_CAT_POWER) {
+            cat_title = "电源与安全";
+            group_title = "休眠、唤醒与密码";
+            unsigned minutes = app_settings_auto_lock_minutes();
+            if (minutes) snprintf(idle, sizeof(idle), "%u 分钟", minutes);
+            else strcpy(idle, "关闭");
+#if KIIKO_BOARD_METALIO47
+            uint8_t smode = app_settings_shutdown_mode();
+            const char *smode_str = smode == APP_SHUTDOWN_IMMEDIATE ? "彻底断电"
+                : smode == APP_SHUTDOWN_LIGHT_10M ? "浅睡10分钟"
+                : smode == APP_SHUTDOWN_LIGHT_30M ? "浅睡30分钟" : "永不关机";
+#else
+            const char *smode_str = app_settings_staged_shutdown() ? "先浅后深" : "彻底断电";
+#endif
+            labels[count] = "关机睡眠";
+            values[count] = smode_str;
+            icons[count++] = 9;
+            labels[count] = "自动休眠锁屏";
+            values[count] = idle;
+            icons[count++] = 14;
+            labels[count] = "双击解锁";
+            values[count] = "";
+            icons[count++] = SETTINGS_UNLOCK_ICON;
+            labels[count] = "锁屏密码";
+            values[count] = lock_pin_enabled() ? "已开启" : "已关闭";
+            icons[count++] = 16;
+        } else if (s_page == SETTINGS_CAT_SYSTEM) {
+            cat_title = "时间与更新";
+            group_title = "时钟、升级与备份";
+            labels[count] = "日期与时间";
+            values[count] = "设置";
+            icons[count++] = 6;
+            labels[count] = "系统升级";
+            values[count] = "TF 卡升级";
+            icons[count++] = 12;
+            labels[count] = "保存与恢复";
+            values[count] = "配置";
+            icons[count++] = 8;
+        } else {
+            cat_title = "维护与重置";
+            group_title = "恢复与刷机";
+#if KIIKO_BOARD_METALIO47
+            labels[count] = "内存卡恢复";
+            values[count] = "挂卡与字体";
+            icons[count++] = 11;
+#endif
+            labels[count] = "屏幕修复";
+            values[count] = "清除条纹";
+            icons[count++] = 17;
+            labels[count] = "BOOT 刷机";
+            values[count] = "电脑刷机";
+            icons[count++] = 13;
+            labels[count] = "恢复出厂设置";
+            values[count] = "重置系统";
+            icons[count++] = 11;
+        }
+
+        setting_group_at(fb, SETTINGS_CAT_CARD_Y - 49, group_title, SETTINGS_CAT_CARD_Y,
+                         0, 190, icons, labels, values, count);
+        ui_fill_rect_fast((EpdRect){0, 0, UI_LOCK_WIDTH, 190}, UI_GRAY_WHITE, fb);
+        ui_nav_status(fb);
+        back_header(fb, cat_title);
         if (s_notice[0]) {
             ui_text_vc(fb, 612, 114, 20, s_notice, EPD_DRAW_ALIGN_RIGHT, false);
         }
         return;
     }
-    char wifi[56]; snprintf(wifi, sizeof(wifi), "%s", s_main_wifi_saved ? s_main_wifi : "未配置");
-    char font_name[96];
-    snprintf(font_name, sizeof(font_name), "%s · %u%%",
-             system_font_label(app_settings_system_font_path()), app_settings_system_font_size());
+
+    const char *cat1_labels[] = {"无线与按键", "显示与字体", "书架与锁屏"};
+    const char *cat1_values[] = {
 #if KIIKO_BOARD_METALIO47
-    uint8_t smode = app_settings_shutdown_mode();
-    const char *smode_str = smode == APP_SHUTDOWN_IMMEDIATE ? "彻底断电"
-        : smode == APP_SHUTDOWN_LIGHT_10M ? "浅睡10分钟"
-        : smode == APP_SHUTDOWN_LIGHT_30M ? "浅睡30分钟" : "永不关机";
-    const char *connection_labels[] = {"WiFi", "蓝牙翻页器", "关机睡眠", "前光与振动"};
-    const char *connection_values[] = {wifi, app_settings_ble_turner() ? "已开启" : "已关闭", smode_str, "亮度与色温"};
-    const int connection_icons[] = {0, 1, 9, 7};
+        "WiFi · 蓝牙 · 按键",
+        "前光 · 字体 · 刷新",
 #else
-    const char *connection_labels[] = {"WiFi", "蓝牙翻页器", "关机睡眠"};
-    const char *connection_values[] = {wifi, app_settings_ble_turner() ? "已开启" : "已关闭",
-        app_settings_staged_shutdown() ? "先浅后深" : "彻底断电"};
-    const int connection_icons[] = {0, 1, 9};
+        "WiFi · 蓝牙",
+        "字体 · 刷新 · 对比",
 #endif
-    setting_group(fb, SETTINGS_WIRELESS_Y - 49, "连接与电源", SETTINGS_WIRELESS_Y,
-                  connection_icons, connection_labels, connection_values, SETTINGS_WIRELESS_ROWS);
-
-    const char *display_labels[] = {"系统字体", "主页刷新模式", "书架样式", "锁屏样式"};
-    const char *display_values[] = {
-        font_name,
-        app_settings_main_refresh_mode() == APP_MAIN_REFRESH_FAST ? "快刷"
-            : app_settings_main_refresh_mode() == APP_MAIN_REFRESH_WATER ? "水波纹" : "普通",
-        app_settings_shelf_style() == 7 ? "纯文字书架"
-            : app_settings_shelf_style() == 5 ? "列表书架"
-            : app_settings_shelf_style() == 6 ? "液态玻璃书架"
-            : app_settings_shelf_style() == 1 ? "深色书轨" : "亚克力书架",
-        app_settings_lock_style() == 4 ? "时钟锁屏"
-            : app_settings_lock_style() == 3 ? "透明书封"
-            : app_settings_lock_style() == 2 ? "书架拼贴"
-            : app_settings_lock_style() == 1 ? "壁纸" : "阅读票根",
+        "样式 · 锁屏 · 签名",
     };
-    const int display_icons[] = {2, 15, 4, 5};
-    setting_group(fb, SETTINGS_DISPLAY_Y - 49, "显示与外观", SETTINGS_DISPLAY_Y,
-                  display_icons, display_labels, display_values, SETTINGS_DISPLAY_ROWS);
+    const int cat1_icons[] = {0, 2, 4};
+    setting_group(fb, SETTINGS_MAIN_CAT1_Y - 49, "常用设置", SETTINGS_MAIN_CAT1_Y,
+                  cat1_icons, cat1_labels, cat1_values, SETTINGS_MAIN_CAT1_ROWS);
 
-    const char *maintenance_labels[] = {"系统升级", "高级与维护"};
-    const char *maintenance_values[] = {"OTA / TF 卡", "时间 · 锁屏 · 恢复"};
-    const int maintenance_icons[] = {12, 8};
-    setting_group(fb, SETTINGS_MAINTENANCE_Y - 49, "系统", SETTINGS_MAINTENANCE_Y,
-                  maintenance_icons, maintenance_labels, maintenance_values, SETTINGS_MAINTENANCE_ROWS);
+    const char *cat2_labels[] = {"电源与安全", "时间与更新", "维护与重置"};
+    const char *cat2_values[] = {
+        "睡眠 · 密码 · 唤醒",
+        "时间 · 升级 · 备份",
+        "修复 · 刷机 · 重置",
+    };
+    const int cat2_icons[] = {16, 12, 17};
+    setting_group(fb, SETTINGS_MAIN_CAT2_Y - 49, "系统与维护", SETTINGS_MAIN_CAT2_Y,
+                  cat2_icons, cat2_labels, cat2_values, SETTINGS_MAIN_CAT2_ROWS);
     // 主列表也要有一行提示位：确认、修复结果都写在这里，不然点了没有任何回音。
     // The main list needs a notice line too: confirmation and the repair result land here, or a tap
     // would have no answer at all.
@@ -1883,7 +1958,7 @@ static void on_enter(app_ctx_t *ctx) {
     s_ble_feedback[0] = 0;
     s_page = SETTINGS_MAIN;
     s_sub_return_page = SETTINGS_MAIN;
-    s_style_scroll = s_main_scroll = s_adv_scroll = s_font_page = s_wallpaper_page = 0;
+    s_style_scroll = s_main_scroll = s_font_page = s_wallpaper_page = 0;
     s_collage_prepare_pending = false;
     s_scroll_drag_consumed = s_scroll_present_pending = false;
     s_wallpaper_selected = -1;
@@ -1894,10 +1969,11 @@ static void on_enter(app_ctx_t *ctx) {
     s_config_confirm = false;
     s_panel_repair_pending = false;
     s_boot_pending = s_local_pending = s_upgrade_restart = false;
-    s_upgrade_offer_pending = s_upgrade_confirm = false;
+    s_upgrade_confirm = false;
     (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved);
     settings_prepare_profile();
 #if KIIKO_BOARD_METALIO47
+    s_key_picker = KEY_PICK_NONE;
     if(settings_take_lock_style_return())s_page=SETTINGS_LOCK_STYLE;
 #endif
 }
@@ -1937,7 +2013,7 @@ static app_redraw_t reset_tick(void) {
     s_reset_pending=false;
     read_pico_transfer_status_t state;read_pico_transfer_get_status(&state);
     esp_err_t error=ESP_ERR_INVALID_STATE;
-    if(!pico_online_busy() && state.state!=READ_PICO_TRANSFER_UPLOADING &&
+    if(state.state!=READ_PICO_TRANSFER_UPLOADING &&
        book_cover_jobs_quiesce(2000) && ui_avatar_quiesce(2000)) {
         ble_pt_cancel_recent();
         error=ble_pt_stop(2000);
@@ -2082,7 +2158,6 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     }
     if (s_upgrade_restart) { s_upgrade_restart = false; esp_restart(); return APP_REDRAW_NONE; }
     if (s_page == SETTINGS_UPGRADE) {
-        if (s_upgrade_job != UPGRADE_JOB_NONE) return upgrade_start_pending();
         if (s_local_pending) {
             s_local_pending = false;
 #if KIIKO_BOARD_METALIO47
@@ -2093,15 +2168,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
             s_upgrade_restart = error == ESP_OK;
             return APP_REDRAW_PAGE;
         }
-        pico_online_get_status(&s_update);
-        if (s_update.state == PICO_UPDATE_READY && !s_update.busy) {
-            if (pico_online_commit() == ESP_OK) { esp_restart(); return APP_REDRAW_NONE; }
-            pico_online_get_status(&s_update);
-        }
-        uint32_t now = esp_timer_get_time() / 1000;
-        app_redraw_t redraw = upgrade_status_redraw(now);
-        if (redraw == APP_REDRAW_AREA) draw_upgrade_progress_delta(ctx->fb);
-        return redraw;
+        return APP_REDRAW_NONE;
     }
     if (!s_sync_pending) return APP_REDRAW_NONE;
     s_sync_pending = false;
@@ -2220,7 +2287,7 @@ static app_redraw_t reset_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
     int tab=settings_nav_hit(ev->x0,ev->y0);
     if(tab>=0){s_reset_confirm=false;ui_nav_request(ctx,tab);return APP_REDRAW_NONE;}
     if((ev->y0<190 && ev->x0<170)||ui_rect_hit((EpdRect){54,950,576,78},ev->x0,ev->y0)) {
-        s_reset_confirm=false;s_page=SETTINGS_MAIN;return APP_REDRAW_PAGE;
+        s_reset_confirm=false;s_page=s_sub_return_page;return APP_REDRAW_PAGE;
     }
     if(ui_rect_hit((EpdRect){54,850,576,78},ev->x0,ev->y0)) {
         s_reset_notice[0]=0;
@@ -2240,7 +2307,7 @@ static app_redraw_t sd_recovery_gesture(app_ctx_t *ctx,const ui_gesture_event_t 
             "请先退出传书、USB读卡和升级，再重试");
         return APP_REDRAW_PAGE;
     }
-    if(ev->y0<190 && ev->x0<170) {s_page=SETTINGS_MAIN;settings_prepare_profile();return APP_REDRAW_PAGE;}
+    if(ev->y0<190 && ev->x0<170) {s_page=s_sub_return_page;settings_prepare_profile();return APP_REDRAW_PAGE;}
     int tab=settings_nav_hit(ev->x0,ev->y0);
     if(tab>=0)ui_nav_request(ctx,tab);
     return APP_REDRAW_NONE;
@@ -2302,10 +2369,10 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_page == SETTINGS_BOOT) {
         if (ev->type != UI_GESTURE_TAP || s_boot_pending) return APP_REDRAW_NONE;
 #if KIIKO_BOARD_METALIO47
-        if (ev->y0 < 190 && ev->x0 < 170) { app_cancel_download(); s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
+        if (ev->y0 < 190 && ev->x0 < 170) { app_cancel_download(); s_page = s_sub_return_page; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
         if (ui_rect_hit((EpdRect){60, 438, 564, 78}, ev->x0, ev->y0)) { s_boot_notice[0]=0; s_boot_pending = true; return APP_REDRAW_PAGE; }
 #else
-        if (ev->y0 < 190 && ev->x0 < 170) { s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
+        if (ev->y0 < 190 && ev->x0 < 170) { s_page = s_sub_return_page; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
         if (ui_rect_hit((EpdRect){60, 438, 564, 78}, ev->x0, ev->y0)) { s_boot_pending = true; return APP_REDRAW_PAGE; }
 #endif
         int tab = settings_nav_hit(ev->x0, ev->y0);
@@ -2315,58 +2382,27 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_page == SETTINGS_UPGRADE) {
         if (ev->type != UI_GESTURE_TAP || s_local_pending || s_upgrade_restart) return APP_REDRAW_NONE;
         int y = ev->y0;
-#if KIIKO_BOARD_METALIO47
-    if(s_page==SETTINGS_FRONTLIGHT) {
-        if(y<190) { s_page=SETTINGS_MAIN; return APP_REDRAW_PAGE; }
-        unsigned brightness=metalio_brightness(), warmth=metalio_warmth();
-        if(y>=390 && y<458) brightness=ev->x0<342?(brightness>=10?brightness-10:0):(brightness<=90?brightness+10:100);
-        else if(y>=620 && y<688) warmth=ev->x0<342?(warmth>=10?warmth-10:0):(warmth<=90?warmth+10:100);
-        else if(y>=750 && y<818) { metalio_frontlight_toggle(); return APP_REDRAW_PAGE; }
-        else if(y>=850 && y<918) { metalio_haptic_set_enabled(!metalio_haptic_enabled()); return APP_REDRAW_PAGE; }
-        else return APP_REDRAW_NONE;
-        metalio_frontlight_save(brightness,warmth); return APP_REDRAW_PAGE;
-    }
-#else
-#endif
         if (y < 190 && ev->x0 < 170) {
-            s_upgrade_job = UPGRADE_JOB_NONE;
-            s_upgrade_offer_pending = false;
             if (s_upgrade_confirm) s_upgrade_confirm = false;
-            else { pico_online_cancel_join(); s_page = SETTINGS_MAIN; }
+            else s_page = s_sub_return_page;
             return APP_REDRAW_PAGE;
         }
         int tab = settings_nav_hit(ev->x0, y);
-        if (tab >= 0) { s_upgrade_job = UPGRADE_JOB_NONE; pico_online_cancel_join(); ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
+        if (tab >= 0) { ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
         if (s_upgrade_confirm) {
-            bool accept = ui_rect_hit(upgrade_confirm_button(s_upgrade_online, true), ev->x0, y);
-            if (accept || ui_rect_hit(upgrade_confirm_button(s_upgrade_online, false), ev->x0, y)) {
+            bool accept = ui_rect_hit(upgrade_confirm_button(true), ev->x0, y);
+            if (accept || ui_rect_hit(upgrade_confirm_button(false), ev->x0, y)) {
                 s_upgrade_confirm = false;
-                s_upgrade_offer_pending = false;
-                if (accept) {
-                    if (s_upgrade_online) {
-                        upgrade_schedule(true, esp_timer_get_time() / 1000);
-                    } else s_local_pending = true;
-                }
+                if (accept) s_local_pending = true;
                 return APP_REDRAW_PAGE;
             }
             return APP_REDRAW_NONE;
         }
         if (ev->x0 < 60 || ev->x0 >= 624) return APP_REDRAW_NONE;
-        if (y >= 550 && y < 612) {
+        if (y >= 534 && y < 596) {
             s_upgrade_notice[0] = 0;
-            if (s_update.busy) { s_upgrade_job = UPGRADE_JOB_NONE; s_upgrade_offer_pending = false; pico_online_cancel_join(); }
-            else if (s_update.state == PICO_UPDATE_AVAILABLE) { s_upgrade_confirm = true; s_upgrade_online = true; }
-            else {
-                upgrade_schedule(false, esp_timer_get_time() / 1000);
-                return APP_REDRAW_PAGE;
-            }
-            pico_online_get_status(&s_update);
-            upgrade_remember(esp_timer_get_time() / 1000);
-            return APP_REDRAW_PAGE;
-        }
-        if (y >= 840 && y < 902 && !s_update.busy) {
             (void)pico_ota_inspect(PICO_OTA_UPDATE_PATH, &s_local_update);
-            if (s_local_update.ready) { s_upgrade_confirm = true; s_upgrade_online = false; }
+            if (s_local_update.ready) s_upgrade_confirm = true;
             else snprintf(s_upgrade_notice, sizeof(s_upgrade_notice), "%s", s_local_update.message);
             return APP_REDRAW_PAGE;
         }
@@ -2374,16 +2410,13 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if(s_page==SETTINGS_FACTORY_RESET)return reset_gesture(ctx,ev);
     if (s_page == SETTINGS_TEXT_EDIT) return profile_editor_gesture(ctx, ev);
-    if (s_page == SETTINGS_MAIN || s_page == SETTINGS_ADVANCED || s_page == SETTINGS_BLUETOOTH || s_page == SETTINGS_BLE_SCAN || s_page == SETTINGS_SHELF_STYLE) {
-        int limit = SETTINGS_SCROLL_MAX;
-        int *offset = &s_main_scroll;
-        if (s_page == SETTINGS_ADVANCED) {
-            limit = SETTINGS_ADV_SCROLL_MAX;
-            offset = &s_adv_scroll;
-        } else if (s_page == SETTINGS_SHELF_STYLE) {
+    if (s_page == SETTINGS_BLUETOOTH || s_page == SETTINGS_BLE_SCAN || s_page == SETTINGS_SHELF_STYLE) {
+        int limit = 0;
+        int *offset = &s_ble_scroll;
+        if (s_page == SETTINGS_SHELF_STYLE) {
             limit=263+SHELF_STYLE_CHOICES*253-23-settings_viewport_end()+12;
             offset=&s_style_scroll;
-        } else if (s_page != SETTINGS_MAIN) {
+        } else {
             int bottom = s_page == SETTINGS_BLUETOOTH ? ble_layout().content_bottom + s_ble_scroll : ble_scan_layout().content_bottom;
             limit = bottom - settings_content_end() + 12;
             offset = &s_ble_scroll;
@@ -2459,7 +2492,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     int y = ev->y0;
 #if KIIKO_BOARD_METALIO47
     if(s_page==SETTINGS_FRONTLIGHT) {
-        if(y<190) { s_page=SETTINGS_MAIN; return APP_REDRAW_PAGE; }
+        if(y<190) { s_page=s_sub_return_page; return APP_REDRAW_PAGE; }
         unsigned brightness=metalio_brightness(), warmth=metalio_warmth();
         if(y>=390 && y<458) brightness=ev->x0<342?(brightness>=10?brightness-10:0):(brightness<=90?brightness+10:100);
         else if(y>=620 && y<688) warmth=ev->x0<342?(warmth>=10?warmth-10:0):(warmth<=90?warmth+10:100);
@@ -2515,10 +2548,10 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_page == SETTINGS_BLE_SCAN && y < 190) {
         ble_pt_scan_stop(); s_page = SETTINGS_BLUETOOTH; s_ble_scroll = 0; return APP_REDRAW_PAGE;
     }
-    if (s_page == SETTINGS_ADVANCED && y < 190) {
+    if (settings_is_category_page(s_page) && y < 190) {
         s_notice[0] = 0;
         s_page = SETTINGS_MAIN;
-        (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved);
+        (void)read_pico_transfer_get_saved_wifi(s_main_wifi, &s_main_wifi_saved);
         settings_prepare_profile();
         return APP_REDRAW_PAGE;
     }
@@ -2851,74 +2884,161 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         }
         return APP_REDRAW_NONE;
     }
-    if (s_page == SETTINGS_ADVANCED) {
+#if KIIKO_BOARD_METALIO47
+    if (s_page == SETTINGS_KEY_BINDINGS) {
+        if (s_key_picker != KEY_PICK_NONE) {
+            if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+            key_picker_spec_t spec = key_picker_spec(s_key_picker);
+            EpdRect card;
+            int list_y = 0, row_h = 0;
+            key_picker_layout(spec.count, &card, &list_y, &row_h);
+            if (!ui_rect_hit(card, ev->x0, y) ||
+                ui_rect_hit((EpdRect){card.x + card.width - 124, card.y, 124, 84}, ev->x0, y)) {
+                s_key_picker = KEY_PICK_NONE;
+                return APP_REDRAW_PAGE;
+            }
+            for (int i = 0; i < spec.count; ++i) {
+                if (y >= list_y + i * row_h && y < list_y + (i + 1) * row_h) {
+                    key_picker_apply(s_key_picker, i);
+                    s_key_picker = KEY_PICK_NONE;
+                    s_notice[0] = 0;
+                    return APP_REDRAW_PAGE;
+                }
+            }
+            return APP_REDRAW_NONE;
+        }
+        if (y < 190) { s_page = s_sub_return_page; s_key_picker = KEY_PICK_NONE; s_notice[0] = 0; return APP_REDRAW_PAGE; }
+        if (ev->x0 < 36 || ev->x0 >= 648) return APP_REDRAW_NONE;
+        if (y >= 248 && y < 248 + 2 * SETTINGS_ROW_H) {
+            int row = (y - 248) / SETTINGS_ROW_H;
+            s_key_picker = row == 0 ? KEY_PICK_AI_SHORT : KEY_PICK_AI_LONG;
+            s_notice[0] = 0;
+            return APP_REDRAW_PAGE;
+        }
+        if (y >= 494 && y < 494 + 3 * SETTINGS_ROW_H) {
+            int row = (y - 494) / SETTINGS_ROW_H;
+            if (row == 0) s_key_picker = KEY_PICK_PWR_SHORT;
+            else if (row == 1) s_key_picker = KEY_PICK_PWR_LONG;
+            else app_settings_set_wake_presses(app_settings_wake_presses() == 2 ? 1 : 2);
+            s_notice[0] = 0;
+            return APP_REDRAW_PAGE;
+        }
+        if (y >= 976 && y < 1052) {
+            (void)app_settings_set_ai_short(APP_AI_REFRESH);
+            (void)app_settings_set_ai_long(APP_AI_LONG_MENU);
+            (void)app_settings_set_power_short(APP_PWR_SHORT_LOCK);
+            (void)app_settings_set_power_long(APP_PWR_LONG_MENU);
+            app_settings_set_wake_presses(1);
+            snprintf(s_notice, sizeof(s_notice), "已恢复默认按键");
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
+#endif
+    if (settings_is_category_page(s_page)) {
         if (y < 190 || y >= UI_NAV_TOP || ev->x0 < 36 || ev->x0 >= 648) return APP_REDRAW_NONE;
-        y += s_adv_scroll;
-        int row;
-        if (y >= SETTINGS_ADV_GENERAL_Y && y < SETTINGS_ADV_GENERAL_Y + SETTINGS_ADV_GENERAL_ROWS * SETTINGS_ROW_H) {
-            row = (y - SETTINGS_ADV_GENERAL_Y) / SETTINGS_ROW_H;
-            s_sub_return_page = SETTINGS_ADVANCED;
-            if (row == 0) s_page = SETTINGS_TIME;
-            else if (row == 1) s_page = SETTINGS_AUTO_LOCK;
-            else if (row == 2) app_settings_set_wake_presses(app_settings_wake_presses() == 2 ? 1 : 2);
-            else if (row == 3) { s_page = SETTINGS_LOCK_PIN; s_notice[0] = 0; }
-            else if (row == 4) s_page = SETTINGS_SYSTEM_CONTRAST;
-            else if (row == 5) app_settings_set_home_full_refresh(!app_settings_home_full_refresh());
+        if (y < SETTINGS_CAT_CARD_Y) return APP_REDRAW_NONE;
+        int row = (y - SETTINGS_CAT_CARD_Y) / SETTINGS_ROW_H;
+        s_sub_return_page = s_page;
+        if (s_page == SETTINGS_CAT_CONNECT) {
+#if KIIKO_BOARD_METALIO47
+            if (row >= 3) return APP_REDRAW_NONE;
+#else
+            if (row >= 2) return APP_REDRAW_NONE;
+#endif
+            if (row == 0) {
+                extern const app_desc_t app_transfer;
+                app_transfer_request_wifi_setup();
+                ctx->request_app = &app_transfer;
+                return APP_REDRAW_NONE;
+            }
+            if (row == 1) {
+                s_page = SETTINGS_BLUETOOTH; s_ble_scroll = s_ble_learning = 0;
+                s_ble_notice[0] = s_ble_feedback[0] = 0;
+                ble_pt_raw_t unused; while (ble_pt_pop_raw(&unused)) {}
+                return APP_REDRAW_PAGE;
+            }
+#if KIIKO_BOARD_METALIO47
+            s_page = SETTINGS_KEY_BINDINGS; s_key_picker = KEY_PICK_NONE; s_notice[0] = 0;
+#endif
+            return APP_REDRAW_PAGE;
+        }
+        if (s_page == SETTINGS_CAT_DISPLAY) {
+#if KIIKO_BOARD_METALIO47
+            if (row >= 5) return APP_REDRAW_NONE;
+            if (row == 0) { s_page = SETTINGS_FRONTLIGHT; return APP_REDRAW_PAGE; }
+            --row;
+#else
+            if (row >= 4) return APP_REDRAW_NONE;
+#endif
+            if (row == 0) { ttf_font_scan(); s_font_page = 0; s_notice[0] = 0; s_page = SETTINGS_SYSTEM_FONT; }
+            else if (row == 1) s_page = SETTINGS_MAIN_REFRESH;
+            else if (row == 2) s_page = SETTINGS_SYSTEM_CONTRAST;
+            else app_settings_set_home_full_refresh(!app_settings_home_full_refresh());
+            return APP_REDRAW_PAGE;
+        }
+        if (s_page == SETTINGS_CAT_APPEARANCE) {
+            if (row >= 3) return APP_REDRAW_NONE;
+            if (row == 0) { s_page = SETTINGS_SHELF_STYLE; s_style_scroll = 0; }
+            else if (row == 1) s_page = SETTINGS_LOCK_STYLE;
             else profile_editor_open(true);
             return APP_REDRAW_PAGE;
         }
-        if (y >= SETTINGS_ADV_MAINT_Y && y < SETTINGS_ADV_MAINT_Y + SETTINGS_ADV_MAINT_ROWS * SETTINGS_ROW_H) {
-            row = (y - SETTINGS_ADV_MAINT_Y) / SETTINGS_ROW_H;
-            s_sub_return_page = SETTINGS_ADVANCED;
+        if (s_page == SETTINGS_CAT_POWER) {
+            if (row >= 4) return APP_REDRAW_NONE;
+            if (row == 0) s_page = SETTINGS_POWER_SLEEP;
+            else if (row == 1) s_page = SETTINGS_AUTO_LOCK;
+            else if (row == 2) app_settings_set_wake_presses(app_settings_wake_presses() == 2 ? 1 : 2);
+            else { s_page = SETTINGS_LOCK_PIN; s_notice[0] = 0; }
+            return APP_REDRAW_PAGE;
+        }
+        if (s_page == SETTINGS_CAT_SYSTEM) {
+            if (row >= 3) return APP_REDRAW_NONE;
+            if (row == 0) s_page = SETTINGS_TIME;
+            else if (row == 1) upgrade_open();
+            else { s_page = SETTINGS_CONFIG; s_config_confirm = false; s_notice[0] = 0; }
+            return APP_REDRAW_PAGE;
+        }
+        if (s_page == SETTINGS_CAT_MAINT) {
 #if KIIKO_BOARD_METALIO47
+            if (row >= 4) return APP_REDRAW_NONE;
             if (row == 0) { s_page = SETTINGS_SD_RECOVERY; s_sd_notice[0] = 0; return APP_REDRAW_PAGE; }
             --row;
+#else
+            if (row >= 3) return APP_REDRAW_NONE;
 #endif
-            if (row == 0) { s_page = SETTINGS_CONFIG; s_config_confirm = false; s_notice[0] = 0; }
-            else if (row == 1) {
+            if (row == 0) {
                 s_panel_repair_pending = true;
                 snprintf(s_notice, sizeof(s_notice), "屏幕修复中…");
                 return APP_REDRAW_PAGE;
-            } else if (row == 2) { s_boot_pending = false; s_boot_notice[0] = 0; s_page = SETTINGS_BOOT; }
+            }
+            if (row == 1) { s_boot_pending = false; s_boot_notice[0] = 0; s_page = SETTINGS_BOOT; }
             else { s_page = SETTINGS_FACTORY_RESET; s_reset_confirm = s_reset_pending = false; s_reset_notice[0] = 0; }
             return APP_REDRAW_PAGE;
         }
         return APP_REDRAW_NONE;
     }
-    if (y<160 || y>=UI_NAV_TOP || ev->x0<36 || ev->x0>=648) return APP_REDRAW_NONE;
-    y+=s_main_scroll;
-    if (y>=180 && y<180+settings_profile_height()) { s_sub_return_page=SETTINGS_MAIN; s_page=SETTINGS_PROFILE;return APP_REDRAW_PAGE; }
-    int row;
-    if (y>=SETTINGS_WIRELESS_Y && y<SETTINGS_WIRELESS_Y+SETTINGS_WIRELESS_ROWS*SETTINGS_ROW_H) {
-        row=(y-SETTINGS_WIRELESS_Y)/SETTINGS_ROW_H;
-        s_sub_return_page=SETTINGS_MAIN;
-        if(row==0) {
-            extern const app_desc_t app_transfer;app_transfer_request_wifi_setup();ctx->request_app=&app_transfer;return APP_REDRAW_NONE;
-        }
-        if(row==1) {
-            s_page=SETTINGS_BLUETOOTH;s_ble_scroll=s_ble_learning=0;s_ble_notice[0]=s_ble_feedback[0]=0;
-            ble_pt_raw_t unused;while(ble_pt_pop_raw(&unused)){}return APP_REDRAW_PAGE;
-        }
-        if(row==2) { s_page=SETTINGS_POWER_SLEEP;return APP_REDRAW_PAGE; }
-#if KIIKO_BOARD_METALIO47
-        s_page=SETTINGS_FRONTLIGHT;return APP_REDRAW_PAGE;
-#else
-        return APP_REDRAW_NONE;
-#endif
-    }
-    if(y>=SETTINGS_DISPLAY_Y && y<SETTINGS_DISPLAY_Y+SETTINGS_DISPLAY_ROWS*SETTINGS_ROW_H) {
-        row=(y-SETTINGS_DISPLAY_Y)/SETTINGS_ROW_H;
-        s_sub_return_page=SETTINGS_MAIN;
-        if(row==0) { ttf_font_scan();s_font_page=0;s_notice[0]=0;s_page=SETTINGS_SYSTEM_FONT; }
-        else if(row==1)s_page=SETTINGS_MAIN_REFRESH;
-        else if(row==2){s_page=SETTINGS_SHELF_STYLE;s_style_scroll=0;}
-        else s_page=SETTINGS_LOCK_STYLE;
+    if (y < 160 || y >= UI_NAV_TOP || ev->x0 < 36 || ev->x0 >= 648) return APP_REDRAW_NONE;
+    y += s_main_scroll;
+    if (y >= 180 && y < 180 + settings_profile_height()) {
+        s_sub_return_page = SETTINGS_MAIN;
+        s_page = SETTINGS_PROFILE;
         return APP_REDRAW_PAGE;
     }
-    if(y>=SETTINGS_MAINTENANCE_Y && y<SETTINGS_MAINTENANCE_Y+SETTINGS_MAINTENANCE_ROWS*SETTINGS_ROW_H) {
-        row=(y-SETTINGS_MAINTENANCE_Y)/SETTINGS_ROW_H;
-        if(row==0) { s_sub_return_page=SETTINGS_MAIN; upgrade_open(); }
-        else { s_adv_scroll=0; s_notice[0]=0; s_page=SETTINGS_ADVANCED; }
+    if (y >= SETTINGS_MAIN_CAT1_Y && y < SETTINGS_MAIN_CAT1_Y + SETTINGS_MAIN_CAT1_ROWS * SETTINGS_ROW_H) {
+        int row = (y - SETTINGS_MAIN_CAT1_Y) / SETTINGS_ROW_H;
+        s_notice[0] = 0;
+        if (row == 0) s_page = SETTINGS_CAT_CONNECT;
+        else if (row == 1) s_page = SETTINGS_CAT_DISPLAY;
+        else s_page = SETTINGS_CAT_APPEARANCE;
+        return APP_REDRAW_PAGE;
+    }
+    if (y >= SETTINGS_MAIN_CAT2_Y && y < SETTINGS_MAIN_CAT2_Y + SETTINGS_MAIN_CAT2_ROWS * SETTINGS_ROW_H) {
+        int row = (y - SETTINGS_MAIN_CAT2_Y) / SETTINGS_ROW_H;
+        s_notice[0] = 0;
+        if (row == 0) s_page = SETTINGS_CAT_POWER;
+        else if (row == 1) s_page = SETTINGS_CAT_SYSTEM;
+        else s_page = SETTINGS_CAT_MAINT;
         return APP_REDRAW_PAGE;
     }
     return APP_REDRAW_NONE;
@@ -2935,6 +3055,10 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     s_reset_confirm=s_reset_pending=false;
 #if KIIKO_BOARD_METALIO47
     if (s_page==SETTINGS_BOOT) { s_boot_pending=false; app_cancel_download(); }
+    if (s_key_picker != KEY_PICK_NONE) {
+        s_key_picker = KEY_PICK_NONE;
+        if (key != 1) return APP_REDRAW_PAGE;
+    }
 #else
 #endif
     if(s_font_sync_confirm) {
@@ -2943,9 +3067,8 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     }
     if (s_page == SETTINGS_PIN_ENTRY) { pin_setup_close(); s_page = SETTINGS_LOCK_PIN; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_UPGRADE) {
-        s_upgrade_job = UPGRADE_JOB_NONE;
         if (s_local_pending || s_upgrade_restart) return APP_REDRAW_NONE;
-        pico_online_cancel_join(); s_upgrade_confirm = false;
+        s_upgrade_confirm = false;
     }
     if (s_page == SETTINGS_BLE_SCAN) {
         ble_pt_scan_stop();
@@ -2962,7 +3085,7 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     if (s_page == SETTINGS_TEXT_EDIT) { ui_keyboard_end(); s_page = s_editor_signature ? s_sub_return_page : SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_PROFILE) { s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_TIME_EDIT) { s_page = SETTINGS_TIME; return APP_REDRAW_PAGE; }
-    if (s_page == SETTINGS_ADVANCED) { s_notice[0]=0; s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
+    if (settings_is_category_page(s_page)) { s_notice[0] = 0; s_page = SETTINGS_MAIN; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
     if (s_page != SETTINGS_MAIN) { s_page = s_sub_return_page; (void)read_pico_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
     ui_nav_request(ctx, 0);
     return APP_REDRAW_NONE;
@@ -2974,14 +3097,14 @@ static void settings_exit(app_ctx_t *ctx) {
     s_reset_confirm=s_reset_pending=false;
 #if KIIKO_BOARD_METALIO47
     s_boot_pending=false; app_cancel_download();
+    s_key_picker = KEY_PICK_NONE;
 #else
 #endif
     bookmark_preview_release();s_bookmark_picker=false;
     s_font_sync_confirm=false;s_font_sync_path[0]=0;
     pin_setup_close();
     s_collage_prepare_pending = false;
-    s_upgrade_job = UPGRADE_JOB_NONE;
-    (void)ctx; ui_keyboard_end(); pico_online_cancel_join(); ble_pt_scan_stop(); s_ble_learning = 0;
+    (void)ctx; ui_keyboard_end(); ble_pt_scan_stop(); s_ble_learning = 0;
 }
 static void on_before_lock(app_ctx_t *ctx) {
 #if KIIKO_BOARD_METALIO47
@@ -2990,12 +3113,12 @@ static void on_before_lock(app_ctx_t *ctx) {
     s_reset_confirm=s_reset_pending=false;
 #if KIIKO_BOARD_METALIO47
     s_boot_pending=false; app_cancel_download();
+    s_key_picker = KEY_PICK_NONE;
 #else
 #endif
     s_font_sync_confirm=false;s_font_sync_path[0]=0;
     if (s_page == SETTINGS_PIN_ENTRY) { pin_setup_close(); s_page = SETTINGS_LOCK_PIN; }
-    s_upgrade_job = UPGRADE_JOB_NONE;
-    (void)ctx; pico_online_cancel_join(); ble_pt_scan_stop(); s_ble_learning = 0;
+    (void)ctx; ble_pt_scan_stop(); s_ble_learning = 0;
     (void)ble_pt_stop(2000);
 }
 static bool no_menu_handle(app_ctx_t *ctx) { (void)ctx; return false; }
@@ -3010,7 +3133,7 @@ static void settings_media_ready(app_ctx_t *ctx) { (void)ctx; settings_prepare_p
 static bool settings_edge_back(app_ctx_t *ctx) {
     (void)ctx;
 #if KIIKO_BOARD_METALIO47
-    if(app_sd_recovery_busy())return false;
+    if(app_sd_recovery_busy() || s_key_picker != KEY_PICK_NONE)return false;
 #endif
     return s_page != SETTINGS_MAIN && !s_reset_pending && !s_local_pending &&
         !s_upgrade_restart && !s_pin_pending && !s_font_sync_confirm;
@@ -3081,7 +3204,7 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
         return true;
     }
     if (redraw == APP_REDRAW_AREA && s_scroll_present_pending &&
-        (s_page == SETTINGS_MAIN || s_page == SETTINGS_ADVANCED || s_page == SETTINGS_BLUETOOTH || s_page == SETTINGS_BLE_SCAN ||
+        (s_page == SETTINGS_BLUETOOTH || s_page == SETTINGS_BLE_SCAN ||
          s_page == SETTINGS_SHELF_STYLE || s_page == SETTINGS_SYSTEM_FONT ||
          s_page == SETTINGS_WALLPAPER || s_page == SETTINGS_AVATAR)) {
         s_scroll_present_pending = false;
@@ -3110,11 +3233,6 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
         render(ctx, ctx->fb);
         guard_draw_result(ctx->hl, update_display_area_diff_with(ctx->hl, &E0470_WAVEFORM,
                           MODE_GL16, (EpdRect){0, 0, UI_LOCK_WIDTH, settings_content_end()}));
-        return true;
-    }
-    if (redraw == APP_REDRAW_AREA) {
-        guard_draw_result(ctx->hl, update_display_area_diff_with(ctx->hl, &E0470_FOLLOW_WAVEFORM,
-                          MODE_DU, upgrade_progress_area()));
         return true;
     }
     return false;

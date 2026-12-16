@@ -225,6 +225,7 @@ static EpdiyHighlevelState *s_lock_clock_hl;
 static int64_t s_lock_clock_minute = -1;
 static int64_t s_lock_clock_day = -1;
 static int s_lock_clock_bat = -2;
+static int64_t s_lock_clock_entered_us;
 
 static bool lock_clock_local_tm(struct tm *out, int64_t *minute_out, int64_t *day_out) {
     time_t now = time(NULL);
@@ -238,6 +239,22 @@ static bool lock_clock_local_tm(struct tm *out, int64_t *minute_out, int64_t *da
 
 static bool lock_clock_active(void) {
     return app_settings_lock_style() == 4 && s_lock_clock_hl != NULL && time(NULL) >= 1700000000;
+}
+
+// 夜间（00:00-07:00）或锁屏满 30 分钟后降为每 5 分钟刷新一次（对齐到 :00/:05/:10...）。
+static int lock_clock_interval_minutes(const struct tm *tm_now) {
+    if (tm_now && tm_now->tm_hour < 7) return 5;
+    if (s_lock_clock_entered_us > 0 &&
+        esp_timer_get_time() - s_lock_clock_entered_us >= INT64_C(30) * 60 * 1000000) return 5;
+    return 1;
+}
+
+static bool lock_clock_refresh_due(int64_t min_now, const struct tm *tm_now) {
+    if (min_now == s_lock_clock_minute) return false;
+    int interval = lock_clock_interval_minutes(tm_now);
+    if (interval <= 1) return true;
+    return (min_now % interval == 0) || s_lock_clock_minute < 0 ||
+           (min_now - s_lock_clock_minute >= interval);
 }
 
 static int lock_land_w(void) { return epd_rotated_display_height(); }
@@ -495,6 +512,7 @@ static bool draw_lock_clock_full(uint8_t *fb) {
     s_lock_clock_minute = valid ? min_val : -1;
     s_lock_clock_day = valid ? day_val : -1;
     s_lock_clock_bat = bat;
+    s_lock_clock_entered_us = esp_timer_get_time();
     return true;
 }
 
@@ -657,8 +675,9 @@ static void lock_hint_service(void) {
 
 static void lock_clock_service(void) {
     if (s_lock_hint.pending_at || s_lock_hint.until || !lock_clock_active()) return;
+    struct tm tm_now = {0};
     int64_t min_val = -1;
-    if (!lock_clock_local_tm(NULL, &min_val, NULL) || min_val == s_lock_clock_minute) return;
+    if (!lock_clock_local_tm(&tm_now, &min_val, NULL) || !lock_clock_refresh_due(min_val, &tm_now)) return;
     if (read_pico_pmu_ready()) (void)read_pico_pmu_poll();
     epd_poweron();
     (void)lock_clock_present_delta(s_lock_clock_hl);
@@ -679,6 +698,7 @@ static void lock_hint_end(void) {
 app_wake_source_t app_light_sleep_wait_timed(sc7a20h_handle_t acc,uint32_t timeout_ms) {
     if (!(book_cover_jobs_quiesce(2000) && ui_avatar_quiesce(2000))) return APP_WAKE_TIMEOUT;
     const int64_t start=esp_timer_get_time();
+    s_lock_clock_entered_us = start;
     const int64_t deadline=timeout_ms?start+(int64_t)timeout_ms*1000:0;
     bool pickup=acc && app_settings_pickup_wake();
     sc7a20h_sample_t last={0}; bool last_valid=false;
@@ -821,10 +841,13 @@ static uint64_t lock_light_sleep_slice_us(int64_t wake_by) {
     if(remaining<1) return 1;
     int64_t slice=remaining<INT64_C(60000000)?remaining:INT64_C(60000000);
     if(lock_clock_active()) {
-        int64_t secs_left=60-((int64_t)(time(NULL)+8*3600)%60);
-        if(secs_left<=0||secs_left>60) secs_left=60;
-        int64_t clock_slice=secs_left*INT64_C(1000000)+INT64_C(150000);
-        if(clock_slice<slice) slice=clock_slice;
+        struct tm tm_now = {0};
+        int interval = lock_clock_local_tm(&tm_now, NULL, NULL) ? lock_clock_interval_minutes(&tm_now) : 1;
+        int64_t period_s = (int64_t)interval * 60;
+        int64_t secs_left = period_s - (((int64_t)time(NULL) + 8 * 3600) % period_s);
+        if(secs_left <= 0 || secs_left > period_s) secs_left = period_s;
+        int64_t clock_slice = secs_left * INT64_C(1000000) + INT64_C(150000);
+        if(clock_slice < slice) slice = clock_slice;
     }
     return slice<1?1:(uint64_t)slice;
 }
@@ -841,6 +864,14 @@ static esp_err_t lock_power_off_parked(void) {
     metalio_poweroff();
     vTaskDelay(pdMS_TO_TICKS(1000));
     return ESP_ERR_TIMEOUT; // 实际断电不返回。/ An actual power cut never returns.
+}
+static bool lock_check_shared_irq_wake(bool *key_irq, bool *power_confirmed) {
+    if (read_pico_ioe_int_level() != 0) return false;
+    if (metalio_confirm_power_key()) {
+        *power_confirmed = true;
+        *key_irq = true;
+    }
+    return true;
 }
 static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t touch,bool *key_wake,int64_t wake_by,bool off_at_deadline) {
     *key_wake=false;
@@ -904,12 +935,13 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
             // 定时切片仅检查USB和共享唤醒线；保持TF/字体/LCD和电源轨关闭。
             // Timer slices check USB and the shared wake line with media/LCD/rails still suspended.
             ++maintenance;
-            if(metalio_usb_blocks_sleep() || read_pico_ioe_int_level()==0) break;
+            if(metalio_usb_blocks_sleep() || lock_check_shared_irq_wake(&key_irq, &power_confirmed)) break;
             vTaskDelay(pdMS_TO_TICKS(30));
-            if(read_pico_ioe_int_level()==0) break;
+            if(lock_check_shared_irq_wake(&key_irq, &power_confirmed)) break;
             if(lock_clock_active()&&(!wake_by||esp_timer_get_time()<wake_by)) {
-                int64_t min_now=-1;
-                if(lock_clock_local_tm(NULL,&min_now,NULL)&&min_now!=s_lock_clock_minute) {
+                struct tm tm_now = {0};
+                int64_t min_now = -1;
+                if(lock_clock_local_tm(&tm_now,&min_now,NULL)&&lock_clock_refresh_due(min_now,&tm_now)) {
                     metalio_release_light_sleep_pins();
                     if(metalio_sleep_restore_rails(saved_rails)==ESP_OK) {
                         metalio_frontlight(0,50);
@@ -924,7 +956,7 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
                     metalio_prepare_light_sleep_pins();
                     (void)metalio_sleep_cut_rails(&saved_rails);
                     (void)metalio_hold_for_light_sleep();
-                    if(metalio_usb_blocks_sleep()||read_pico_ioe_int_level()==0) break;
+                    if(metalio_usb_blocks_sleep()||lock_check_shared_irq_wake(&key_irq,&power_confirmed)) break;
                 }
             }
             err=esp_sleep_enable_timer_wakeup(lock_light_sleep_slice_us(wake_by));

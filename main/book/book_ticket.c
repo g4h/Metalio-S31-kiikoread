@@ -380,7 +380,7 @@ bool book_ticket_draw(uint8_t *fb, bool reader_background) {
     cover_background_draw(fb, gray, cover_width, cover_height);
     ticket_shadow_draw(fb);
     ticket_paper_draw(fb);
-    ui_text(fb, 82, 98, 28, "kiikoread  /  阅读票根", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text(fb, 82, 98, 28, "Anki&Read  /  阅读票根", EPD_DRAW_ALIGN_LEFT, false);
     ui_hairline(fb, 156, 82, 520, UI_GRAY_BLACK);
     int lines=ticket_heading(fb,202,112,50,title);
     if (author[0]) ticket_heading(fb,lines>1?326:274,44,28,author);

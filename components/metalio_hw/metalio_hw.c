@@ -160,7 +160,7 @@ bool metalio_key_down(void) {
 bool metalio_confirm_power_key(void) {
     uint16_t first=0xffff,again=0xffff;
     if(metalio_io_read(&first)!=ESP_OK || (first&(1u<<15))) return false;
-    vTaskDelay(pdMS_TO_TICKS(30));
+    vTaskDelay(pdMS_TO_TICKS(5));
     return metalio_io_read(&again)==ESP_OK && !(again&(1u<<15));
 }
 bool metalio_boot_power_key(void) { return boot_power_key; }

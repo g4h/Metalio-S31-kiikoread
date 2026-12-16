@@ -589,17 +589,17 @@ static void render_answer_body(uint8_t *fb, int y_start, int max_y,
     if (s_card.meaning[0]) {
         const char *ext = strstr(s_card.meaning, "\n\n");
         if (ext && ext > s_card.meaning) {
-            layout_wrapped_section(fb, 32, 620, y_start, max_y, 52, 66,
+            layout_wrapped_section(fb, 40, 604, y_start, max_y, 52, 66,
                                    s_card.meaning, ext, &y, &page, &has_content, target_page);
             ext += 2;
             while (*ext == '\n') ext++;
             if (*ext) {
                 if (has_content) y += 12;
-                layout_wrapped_section(fb, 32, 620, y_start, max_y, 42, 54,
+                layout_wrapped_section(fb, 40, 604, y_start, max_y, 42, 54,
                                        ext, NULL, &y, &page, &has_content, target_page);
             }
         } else {
-            layout_wrapped_section(fb, 32, 620, y_start, max_y, 52, 66,
+            layout_wrapped_section(fb, 40, 604, y_start, max_y, 52, 66,
                                    s_card.meaning, NULL, &y, &page, &has_content, target_page);
         }
     }
@@ -612,12 +612,12 @@ static void render_answer_body(uint8_t *fb, int y_start, int max_y,
             } else {
                 y += 12;
                 if (fb && page == target_page) {
-                    ui_hairline(fb, y, 32, 620, UI_GRAY_LIGHT);
+                    ui_hairline(fb, y, 40, 604, UI_GRAY_LIGHT);
                 }
                 y += 12;
             }
         }
-        layout_wrapped_section(fb, 32, 620, y_start, max_y, 42, 54,
+        layout_wrapped_section(fb, 40, 604, y_start, max_y, 42, 54,
                                s_card.example, NULL, &y, &page, &has_content, target_page);
     }
     if (total_pages_out) *total_pages_out = page + 1;
@@ -679,6 +679,12 @@ static void format_limit_label(uint32_t limit, char *out, size_t cap) {
     else snprintf(out, cap, "%lu 词", (unsigned long)limit);
 }
 
+static void anki_draw_card(uint8_t *fb, EpdRect r, int radius, uint8_t edge) {
+    ui_fill_round_rect(fb, r, radius, UI_GRAY_WHITE);
+    ui_draw_round_rect(fb, r, radius, edge);
+    ui_draw_round_rect(fb, ui_inset_rect(r, 1), radius > 1 ? radius - 1 : 0, edge);
+}
+
 static void render_deck_list(uint8_t *fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
@@ -686,7 +692,7 @@ static void render_deck_list(uint8_t *fb) {
     ui_text_vc(fb, 342, 107, 34, "背单词", EPD_DRAW_ALIGN_CENTER, false);
 
     EpdRect rb = refresh_btn_rect();
-    ui_draw_control_frame(fb, rb, 12, UI_GRAY_BLACK);
+    anki_draw_card(fb, rb, 28, UI_GRAY_BLACK);
     ui_text_vc(fb, rb.x + rb.width / 2, rb.y + rb.height / 2, 22, "刷新", EPD_DRAW_ALIGN_CENTER, false);
 
     char sub[64];
@@ -696,11 +702,11 @@ static void render_deck_list(uint8_t *fb) {
 
     if (s_last_deck_idx >= 0) {
         EpdRect res = resume_btn_rect();
-        ui_draw_control_frame(fb, res, 14, UI_GRAY_BLACK);
+        ui_fill_round_rect(fb, res, 22, UI_GRAY_BLACK);
         char resume_lbl[96];
         snprintf(resume_lbl, sizeof(resume_lbl), "继续学习：%.*s", 40, s_decks[s_last_deck_idx].name);
-        ui_text_vc(fb, 58, res.y + res.height / 2, 25, resume_lbl, EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_vc(fb, 623, res.y + res.height / 2, 26, "›", EPD_DRAW_ALIGN_RIGHT, false);
+        ui_text_vc(fb, 58, res.y + res.height / 2, 25, resume_lbl, EPD_DRAW_ALIGN_LEFT, true);
+        ui_text_vc(fb, 623, res.y + res.height / 2, 26, "›", EPD_DRAW_ALIGN_RIGHT, true);
     }
 
     int rpp = deck_rows_per_page();
@@ -708,21 +714,34 @@ static void render_deck_list(uint8_t *fb) {
         int idx = s_deck_page * rpp + row;
         if (idx >= s_deck_count) break;
         EpdRect box = deck_item_rect(row);
-        ui_draw_control_frame(fb, box, 14, UI_GRAY_BLACK);
+        anki_draw_card(fb, box, 20, UI_GRAY_BLACK);
         char label[96];
-        snprintf(label, sizeof(label), "%.*s", 48, s_decks[idx].name);
-        ui_text_vc(fb, 58, box.y + 34, 26, label, EPD_DRAW_ALIGN_LEFT, false);
+        snprintf(label, sizeof(label), "%.*s", 44, s_decks[idx].name);
+        ui_text_vc(fb, 58, box.y + 33, 26, label, EPD_DRAW_ALIGN_LEFT, false);
         if (idx == s_last_deck_idx) {
-            ui_text_vc(fb, 594, box.y + 34, 20, "上次", EPD_DRAW_ALIGN_RIGHT, false);
+            EpdRect tag = {524, box.y + 18, 66, 30};
+            ui_fill_round_rect(fb, tag, 15, UI_GRAY_BLACK);
+            ui_text_vc(fb, tag.x + tag.width / 2, tag.y + tag.height / 2, 18, "上次", EPD_DRAW_ALIGN_CENTER, true);
         }
-        ui_text_vc(fb, 623, box.y + 34, 26, "›", EPD_DRAW_ALIGN_RIGHT, false);
+        ui_text_vc(fb, 623, box.y + 33, 26, "›", EPD_DRAW_ALIGN_RIGHT, false);
 
         char meta[96];
         snprintf(meta, sizeof(meta), "共 %lu 词 · 已学 %lu · 待复 %lu",
                  (unsigned long)s_decks[idx].card_count,
                  (unsigned long)s_decks[idx].learned_count,
                  (unsigned long)s_decks[idx].due_count);
-        ui_text_vc(fb, 58, box.y + 76, 20, meta, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_vc(fb, 58, box.y + 68, 20, meta, EPD_DRAW_ALIGN_LEFT, false);
+
+        EpdRect bar = {58, box.y + 92, 560, 6};
+        ui_fill_round_rect(fb, bar, 3, 0xd8);
+        if (s_decks[idx].card_count > 0 && s_decks[idx].learned_count > 0) {
+            EpdRect fill = bar;
+            uint32_t pct = (s_decks[idx].learned_count * 100u) / s_decks[idx].card_count;
+            if (pct > 100u) pct = 100u;
+            fill.width = (int)(bar.width * pct / 100u);
+            if (fill.width < 6) fill.width = 6;
+            ui_fill_round_rect(fb, fill, 3, UI_GRAY_BLACK);
+        }
     }
 
     if (s_message[0]) {
@@ -770,7 +789,7 @@ static void render_study(uint8_t *fb) {
 
     if (s_cur_idx != UINT32_MAX && s_card.audio_len > 0) {
         EpdRect ab = audio_btn_rect();
-        ui_draw_control_frame(fb, ab, 12, UI_GRAY_BLACK);
+        anki_draw_card(fb, ab, 30, UI_GRAY_BLACK);
         char audio_lbl[24];
 #if KIIKO_BOARD_METALIO47
         if (s_cfg.muted) snprintf(audio_lbl, sizeof(audio_lbl), "已静音");
@@ -788,7 +807,7 @@ static void render_study(uint8_t *fb) {
     const char *tb_labels[4] = {undo_lbl, "统计", "设置", "换库"};
     for (int col = 0; col < 4; ++col) {
         EpdRect tb = toolbar_btn_rect(col);
-        ui_draw_control_frame(fb, tb, 10, (col == 0 && s_undo_count == 0) ? UI_GRAY_LIGHT : UI_GRAY_BLACK);
+        anki_draw_card(fb, tb, 18, (col == 0 && s_undo_count == 0) ? UI_GRAY_LIGHT : 0x20);
         ui_text_vc(fb, tb.x + tb.width / 2, tb.y + tb.height / 2, 22,
                    tb_labels[col], EPD_DRAW_ALIGN_CENTER, false);
     }
@@ -831,31 +850,41 @@ static void render_study(uint8_t *fb) {
     }
 
     if (!s_revealed) {
-        int word_px = fit_word_px(s_card.word, 104, 52, 620);
-        ui_text_fixed_vc(fb, 342, 410, word_px, s_card.word, EPD_DRAW_ALIGN_CENTER, false);
+        EpdRect word_card = {24, 232, 636, 524};
+        anki_draw_card(fb, word_card, 24, UI_GRAY_BLACK);
+        int word_px = fit_word_px(s_card.word, 104, 52, 596);
+        ui_text_fixed_vc(fb, 342, 430, word_px, s_card.word, EPD_DRAW_ALIGN_CENTER, false);
         if (s_card.phonetic[0]) {
-            ui_text_fixed_vc(fb, 342, 534, 38, s_card.phonetic, EPD_DRAW_ALIGN_CENTER, false);
+            ui_text_fixed_vc(fb, 342, 550, 38, s_card.phonetic, EPD_DRAW_ALIGN_CENTER, false);
         }
+        EpdRect hint_pill = {162, 682, 360, 44};
+        ui_fill_round_rect(fb, hint_pill, 22, 0xe8);
+        ui_text_vc(fb, 342, 704, 22, "轻触方框外播放单词发音", EPD_DRAW_ALIGN_CENTER, false);
+
         EpdRect btn = show_answer_btn_rect();
-        ui_draw_control_frame(fb, btn, 18, UI_GRAY_BLACK);
-        ui_text_vc(fb, btn.x + btn.width / 2, btn.y + btn.height / 2 - 14, 42,
-                   "显示答案", EPD_DRAW_ALIGN_CENTER, false);
-        ui_text_vc(fb, btn.x + btn.width / 2, btn.y + btn.height / 2 + 38, 26,
-                   "轻触方框外播放单词发音", EPD_DRAW_ALIGN_CENTER, false);
+        anki_draw_card(fb, btn, 24, 0x30);
+        EpdRect cta = {162, 932, 360, 88};
+        ui_fill_round_rect(fb, cta, 44, UI_GRAY_BLACK);
+        ui_text_vc(fb, cta.x + cta.width / 2, cta.y + cta.height / 2, 40,
+                   "显示答案", EPD_DRAW_ALIGN_CENTER, true);
         return;
     }
 
-    ui_text_fixed(fb, 32, 224, 56, s_card.word, EPD_DRAW_ALIGN_LEFT, false);
-    int y = 290;
+    const bool grid2x2 = (s_cfg.rate_layout == ANKI_RATE_LAYOUT_2X2);
+    const int card_bottom = grid2x2 ? (UI_LOCK_HEIGHT - 274) : (UI_LOCK_HEIGHT - 252);
+    EpdRect body_card = {20, 224, 644, card_bottom - 224};
+    anki_draw_card(fb, body_card, 22, 0x40);
+
+    ui_text_fixed(fb, 40, 240, 56, s_card.word, EPD_DRAW_ALIGN_LEFT, false);
+    int y = 306;
     if (s_card.phonetic[0]) {
-        ui_text_fixed(fb, 32, y, 34, s_card.phonetic, EPD_DRAW_ALIGN_LEFT, false);
-        y = 336;
+        ui_text_fixed(fb, 40, y, 34, s_card.phonetic, EPD_DRAW_ALIGN_LEFT, false);
+        y = 352;
     }
-    ui_hairline(fb, y, 32, 620, UI_GRAY_LIGHT);
+    ui_hairline(fb, y, 40, 604, 0xc0);
     y += 14;
 
-    const bool grid2x2 = (s_cfg.rate_layout == ANKI_RATE_LAYOUT_2X2);
-    const int max_y = grid2x2 ? (UI_LOCK_HEIGHT - 298) : (UI_LOCK_HEIGHT - 276);
+    const int max_y = card_bottom - 40;
     render_answer_body(NULL, y, max_y, 0, &s_answer_pages);
     if (s_answer_pages < 1) s_answer_pages = 1;
     if (s_answer_page >= s_answer_pages) s_answer_page = s_answer_pages - 1;
@@ -865,7 +894,7 @@ static void render_study(uint8_t *fb) {
         char pg[64];
         snprintf(pg, sizeof(pg), "第 %d/%d 页 · 翻页键/滑屏",
                  s_answer_page + 1, s_answer_pages);
-        ui_text(fb, 652, grid2x2 ? (UI_LOCK_HEIGHT - 290) : (UI_LOCK_HEIGHT - 268), 22, pg, EPD_DRAW_ALIGN_RIGHT, false);
+        ui_text(fb, 640, card_bottom - 34, 22, pg, EPD_DRAW_ALIGN_RIGHT, false);
     }
 
     static const char *const k_labels[4] = {"重来", "困难", "良好", "简单"};
@@ -874,8 +903,7 @@ static void render_study(uint8_t *fb) {
         char iv[16];
         format_interval_hint((anki_rating_t)i, iv, sizeof(iv));
         if (grid2x2) {
-            ui_fill_round_rect(fb, c, 16, UI_GRAY_WHITE);
-            ui_draw_control_frame(fb, c, 16, UI_GRAY_BLACK);
+            anki_draw_card(fb, c, 20, UI_GRAY_BLACK);
             ui_text_vc(fb, c.x + c.width / 2, c.y + 38, 26, iv,
                        EPD_DRAW_ALIGN_CENTER, false);
             ui_text_vc(fb, c.x + c.width / 2, c.y + 84, 38, k_labels[i],
@@ -884,8 +912,7 @@ static void render_study(uint8_t *fb) {
             ui_text_vc(fb, c.x + c.width / 2, UI_LOCK_HEIGHT - 208, 28, iv,
                        EPD_DRAW_ALIGN_CENTER, false);
             EpdRect btn = {c.x, UI_LOCK_HEIGHT - 178, c.width, 156};
-            ui_fill_round_rect(fb, btn, 18, UI_GRAY_WHITE);
-            ui_draw_control_frame(fb, btn, 18, UI_GRAY_BLACK);
+            anki_draw_card(fb, btn, 20, UI_GRAY_BLACK);
             ui_text_vc(fb, btn.x + btn.width / 2, btn.y + btn.height / 2, 40,
                        k_labels[i], EPD_DRAW_ALIGN_CENTER, false);
         }

@@ -52,6 +52,9 @@
 #include "vcom_setup.h"
 #include "debug_panel.h"
 #include "metalio_sleep.h"
+#if defined(CONFIG_PM_ENABLE)
+#include "esp_pm.h"
+#endif
 
 static const char* TAG = "read_pico";
 extern const app_desc_t app_boot_recovery;
@@ -110,14 +113,14 @@ static void draw_startup_frame(uint8_t *framebuffer) {
     ui_clear_page(framebuffer);
     const int cx = epd_rotated_display_width() / 2;
     const int cy = epd_rotated_display_height() / 2;
-    static const char *const wordmark[] = {"K", "i", "i", "k", "o", "r", "e", "a", "d"};
+    static const char *const wordmark[] = {"A", "n", "k", "i", "&", "R", "e", "a", "d"};
     static const char *const caption[] = {"准", "备", "资", "源"};
     const struct {
         const char *text;
         const char *const *letters;
         int count, px, tracking, gray, center_y;
     } lines[] = {
-        {"Kiikoread", wordmark, 9, 72, 2, 0, cy - 50},
+        {"Anki&Read", wordmark, 9, 72, 2, 0, cy - 50},
         {"准备资源", caption, 4, 24, 8, 7, cy + 20},
     };
     // 以实际字宽居中，疏朗品牌字距与浅灰提示形成层次，不引入新的字体或位图。
@@ -261,6 +264,18 @@ void app_main(void) {
         extern void app_transfer_request_wifi_upload(void);
         app_transfer_request_wifi_upload();
         first = &app_transfer;
+    }
+#endif
+#if defined(CONFIG_PM_ENABLE)
+    {
+        esp_pm_config_t pm_cfg = {
+            .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+            .min_freq_mhz = CONFIG_XTAL_FREQ,
+            .light_sleep_enable = false,
+        };
+        esp_err_t pm_err = esp_pm_configure(&pm_cfg);
+        ESP_LOGI(TAG, "S31 DFS %d..%d MHz: %s",
+                 pm_cfg.min_freq_mhz, pm_cfg.max_freq_mhz, esp_err_to_name(pm_err));
     }
 #endif
     app_loop_run(&(app_loop_config_t){

@@ -32,6 +32,7 @@ bool app_book_volume_key(app_ctx_t *ctx, int direction, app_redraw_t *redraw);
 bool app_anki_volume_key(app_ctx_t *ctx, int direction, app_redraw_t *redraw);
 /// 仅当前正文允许AI书签，复用原书签保存/提示。/ AI bookmark only on the visible reader body, using existing persistence/notices.
 bool app_book_ai_bookmark(void);
+app_redraw_t app_book_key_turn(app_ctx_t *ctx, int dir);
 #endif
 /// 模式/对比度变化时释放旧格式封面；绘制前由主循环一次调用。/ Drop obsolete cover formats once on mode/contrast changes, before drawing.
 void app_book_cover_mode_changed(void);

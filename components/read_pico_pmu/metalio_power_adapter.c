@@ -126,7 +126,23 @@ void read_pico_pmu_keys_resume(void) {
 }
 static void key_feed(void *arg) {
     (void)arg;
-    for (;;) { keys(); vTaskDelay(pdMS_TO_TICKS(10)); }
+    int64_t last_io_us = 0;
+    int64_t last_active_us = esp_timer_get_time();
+    for (;;) {
+        const int64_t now = esp_timer_get_time();
+        portENTER_CRITICAL(&key_lock);
+        const bool busy = held || candidate || keys_paused;
+        portEXIT_CRITICAL(&key_lock);
+        const bool ai_low = gpio_get_level(GPIO_NUM_61) == 0;
+        const bool ioe_low = gpio_get_level(GPIO_NUM_2) == 0;
+        if (busy || ai_low || ioe_low) last_active_us = now;
+        const bool active = (now - last_active_us) < INT64_C(1500000);
+        if (active || (now - last_io_us) >= INT64_C(100000)) {
+            keys();
+            last_io_us = now;
+        }
+        vTaskDelay(pdMS_TO_TICKS(active ? 10 : 25));
+    }
 }
 // 原厂浅睡把EXT1解释为P17按键；TF恢复前按键已松开时仍保留一次短按。
 // Vendor light sleep identifies EXT1 as P17; retain one short click when it was released before media restoration.
@@ -163,245 +179,246 @@ static esp_err_t charger_init(void) {
     ESP_LOGI("metalio_power","CX25601N init=%s part=%02x",esp_err_to_name(err),err==ESP_OK?part:0);
     return err;
 }
-#define METALIO_BAT_RINT_MOHM       90
-#define METALIO_BAT_FCC_DEFAULT_MAH 1900u
-#define METALIO_BAT_FCC_MIN_MAH     1200u
-#define METALIO_BAT_FCC_MAX_MAH     2400u
-#define METALIO_BAT_FULL_CONFIRM_MV 4300u
-#define METALIO_BAT_FULL_EXIT_MV    4280u
-#define METALIO_BAT_FULL_HOLD_US    INT64_C(30000000)
-#define METALIO_BAT_STEP_US         INT64_C(15000000)
-#define METALIO_BAT_NVS_MAGIC       UINT32_C(0x4D474131)
+#define BQ27220_ADDR                 0x55u
+#define BQ27220_REG_CTRL             0x00u
+#define BQ27220_REG_VOLT             0x08u
+#define BQ27220_REG_CURR             0x0Cu
+#define BQ27220_REG_FCC              0x12u
+#define BQ27220_REG_SOC              0x2Cu
+#define BQ27220_REG_OP_STATUS        0x3Au
+#define BQ27220_REG_DESIGN_CAP       0x3Cu
+#define BQ27220_REG_MAC              0x3Eu
+#define BQ27220_REG_MAC_DATA         0x40u
+#define BQ27220_REG_MAC_SUM          0x60u
 
-// IR-compensated OCV curve for 424860-2000 4.4V cell (from vendor 1000mA discharge table + 90mV)
-static const uint16_t k_metalio_ocv_mv[11] = {
-    3390, 3571, 3655, 3714, 3753, 3792, 3847, 3918, 4009, 4111, 4300
-};
+#define BQ27220_SUBCMD_SEALED        0x0030u
+#define BQ27220_SUBCMD_ENTER_CFG     0x0090u
+#define BQ27220_SUBCMD_EXIT_REINIT   0x0091u
+#define BQ27220_SUBCMD_EXIT_CFG      0x0092u
+#define BQ27220_UNSEAL_KEY1          0x0414u
+#define BQ27220_UNSEAL_KEY2          0x3672u
+#define BQ27220_FULL_ACCESS_KEY      0xFFFFu
 
-typedef struct {
-    uint32_t magic;
-    uint16_t fcc_mah;
-    uint16_t soc_permille;
-    int16_t shown_pct;
-    uint8_t full_confirmed;
-    uint8_t reserved;
-    uint32_t saved_unix;
-} metalio_gauge_nvs_t;
+// OperationStatus (0x3A, 16-bit LE): SEC=bits[2:1] (1=FullAccess,2=Unsealed,3=Sealed),
+// INITCOMP=bit5 (0x0020), CFGUPDATE=bit10 (0x0400).
+#define BQ27220_OP_SEC(op)           (((op) >> 1) & 0x03u)
+#define BQ27220_OP_INITCOMP          0x0020u
+#define BQ27220_OP_CFGUPDATE         0x0400u
 
-static struct {
-    bool initialized, full_confirmed, nvs_loaded, learn_active;
-    uint16_t fcc_mah;
-    int64_t rem_mas;
-    int64_t learn_discharged_mas;
-    int shown_pct, last_saved_pct, charge_dir;
-    int64_t last_sample_us, last_step_us, full_above_since_us, last_nvs_save_us;
-    metalio_gauge_nvs_t nvs_boot;
-} s_gauge = {
-    .fcc_mah = METALIO_BAT_FCC_DEFAULT_MAH,
-    .shown_pct = -1,
-    .last_saved_pct = -1,
-};
+// Data Memory addresses (TI SLUUBD4; 2-byte values stored Big-Endian):
+#define BQ27220_DM_CHARGING_VOLT     0x91FDu // 4400 mV
+#define BQ27220_DM_FCC               0x929Du // 2000 mAh
+#define BQ27220_DM_DESIGN_CAP        0x929Fu // 2000 mAh
+#define BQ27220_DM_DESIGN_VOLT       0x92A3u // 3850 mV
+#define BQ27220_DM_CHARGE_TERM_VOLT  0x92A5u // 100 mV taper window -> 4300 mV threshold
+#define BQ27220_DM_FIXED_EDV0        0x92B4u // 3350 mV (0%)
+#define BQ27220_DM_FIXED_EDV1        0x92B7u // 3460 mV (3%)
+#define BQ27220_DM_FIXED_EDV2        0x92BAu // 3540 mV (7%)
 
-static uint16_t metalio_ocv_to_permille(int ocv_mv) {
-    if (ocv_mv <= (int)k_metalio_ocv_mv[0]) return 0;
-    for (unsigned i = 1; i < 11u; ++i) {
-        if (ocv_mv <= (int)k_metalio_ocv_mv[i]) {
-            int lo = (int)k_metalio_ocv_mv[i - 1];
-            int hi = (int)k_metalio_ocv_mv[i];
-            return (uint16_t)((i - 1u) * 100u + (unsigned)(((int32_t)(ocv_mv - lo) * 100) / (hi - lo)));
-        }
-    }
-    return 1000;
+#define METALIO_BQ_DESIGN_CAP_MAH    2000u
+#define METALIO_BQ_FCC_MIN_MAH       1200u
+#define METALIO_BQ_FCC_MAX_MAH       2400u
+#define METALIO_BQ_CFG_VER           1u
+
+static esp_err_t bq27220_read_u16(uint8_t reg, uint16_t *out) {
+    uint8_t r[2] = {0};
+    esp_err_t err = metalio_read(BQ27220_ADDR, reg, r, 2);
+    if (err == ESP_OK && out) *out = (uint16_t)r[0] | ((uint16_t)r[1] << 8);
+    return err;
 }
 
-static void metalio_gauge_nvs_load(void) {
-    s_gauge.fcc_mah = METALIO_BAT_FCC_DEFAULT_MAH;
-    s_gauge.nvs_loaded = false;
-    nvs_handle_t h;
-    if (nvs_open("mt_gauge", NVS_READONLY, &h) != ESP_OK) return;
-    metalio_gauge_nvs_t snap = {0};
-    size_t len = sizeof(snap);
-    esp_err_t err = nvs_get_blob(h, "state", &snap, &len);
-    nvs_close(h);
-    if (err != ESP_OK || len != sizeof(snap) || snap.magic != METALIO_BAT_NVS_MAGIC) return;
-    if (snap.fcc_mah >= METALIO_BAT_FCC_MIN_MAH && snap.fcc_mah <= METALIO_BAT_FCC_MAX_MAH) {
-        s_gauge.fcc_mah = snap.fcc_mah;
-    }
-    if (snap.soc_permille <= 1000u && snap.shown_pct >= 0 && snap.shown_pct <= 100) {
-        s_gauge.nvs_boot = snap;
-        s_gauge.nvs_loaded = true;
-        s_gauge.last_saved_pct = snap.shown_pct;
-    }
+static esp_err_t bq27220_ctrl_write(uint16_t subcmd) {
+    const uint8_t b[2] = {(uint8_t)(subcmd & 0xFFu), (uint8_t)(subcmd >> 8)};
+    return metalio_write(BQ27220_ADDR, BQ27220_REG_CTRL, b, 2);
 }
 
-static void metalio_gauge_nvs_save(bool force, int64_t now) {
-    if (!s_gauge.initialized || s_gauge.shown_pct < 0) return;
-    int delta = s_gauge.last_saved_pct >= 0 ? (s_gauge.shown_pct - s_gauge.last_saved_pct) : 100;
-    if (delta < 0) delta = -delta;
-    if (!force && (delta < 2 || (now - s_gauge.last_nvs_save_us < INT64_C(120000000)))) return;
-
-    int64_t fcc_mas = (int64_t)s_gauge.fcc_mah * 3600LL;
-    int64_t pm = (s_gauge.rem_mas * 1000LL + fcc_mas / 2LL) / fcc_mas;
-    if (pm < 0) pm = 0;
-    if (pm > 1000) pm = 1000;
-    time_t ux = time(NULL);
-    metalio_gauge_nvs_t snap = {
-        .magic = METALIO_BAT_NVS_MAGIC,
-        .fcc_mah = s_gauge.fcc_mah,
-        .soc_permille = (uint16_t)pm,
-        .shown_pct = (int16_t)s_gauge.shown_pct,
-        .full_confirmed = s_gauge.full_confirmed ? 1u : 0u,
-        .reserved = 0u,
-        .saved_unix = (ux >= 1700000000) ? (uint32_t)ux : 0u,
+static esp_err_t bq27220_dm_write_u16(uint16_t addr, uint16_t val) {
+    const uint8_t buf[4] = {
+        (uint8_t)(addr & 0xFFu),
+        (uint8_t)(addr >> 8),
+        (uint8_t)(val >> 8),
+        (uint8_t)(val & 0xFFu),
     };
+    esp_err_t err = metalio_write(BQ27220_ADDR, BQ27220_REG_MAC, buf, 4);
+    if (err != ESP_OK) return err;
+    const uint8_t sum = (uint8_t)(buf[0] + buf[1] + buf[2] + buf[3]);
+    const uint8_t tail[2] = {(uint8_t)(0xFFu - sum), 6u};
+    err = metalio_write(BQ27220_ADDR, BQ27220_REG_MAC_SUM, tail, 2);
+    if (err != ESP_OK) return err;
+    vTaskDelay(pdMS_TO_TICKS(20));
+
+    err = metalio_write(BQ27220_ADDR, BQ27220_REG_MAC, buf, 2);
+    if (err != ESP_OK) return err;
+    vTaskDelay(pdMS_TO_TICKS(5));
+    uint8_t rb[2] = {0};
+    err = metalio_read(BQ27220_ADDR, BQ27220_REG_MAC_DATA, rb, 2);
+    if (err != ESP_OK) return err;
+    const uint16_t got = ((uint16_t)rb[0] << 8) | rb[1];
+    if (got != val) {
+        ESP_LOGW("metalio_power", "BQ27220 DM verify failed addr=0x%04x want=%u got=%u",
+                 addr, val, got);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    return ESP_OK;
+}
+
+static uint8_t bq27220_nvs_cfg_ver_get(void) {
+    nvs_handle_t h;
+    if (nvs_open("mt_gauge", NVS_READONLY, &h) != ESP_OK) return 0;
+    uint8_t ver = 0;
+    if (nvs_get_u8(h, "bq_cfg_v", &ver) != ESP_OK) ver = 0;
+    nvs_close(h);
+    return ver;
+}
+
+static void bq27220_nvs_cfg_ver_set(uint8_t ver) {
     nvs_handle_t h;
     if (nvs_open("mt_gauge", NVS_READWRITE, &h) != ESP_OK) return;
-    esp_err_t err = nvs_set_blob(h, "state", &snap, sizeof(snap));
-    if (err == ESP_OK) err = nvs_commit(h);
+    if (nvs_set_u8(h, "bq_cfg_v", ver) == ESP_OK) (void)nvs_commit(h);
     nvs_close(h);
-    if (err == ESP_OK) {
-        s_gauge.last_saved_pct = s_gauge.shown_pct;
-        s_gauge.last_nvs_save_us = now;
-    }
 }
 
-static int metalio_gauge_update(unsigned mv, bool current_ok, int current_ma,
-                                bool raw_charging, bool discharging, int64_t now) {
-    int ir_mv = current_ok ? ((current_ma * METALIO_BAT_RINT_MOHM) / 1000) : 0;
-    int v_ocv = (int)mv - ir_mv;
-    if (v_ocv < 2500) v_ocv = 2500;
-    if (v_ocv > 5000) v_ocv = 5000;
+static esp_err_t bq27220_configure(void) {
+    uint16_t op = 0;
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < 10; ++i) {
+        err = bq27220_read_u16(BQ27220_REG_OP_STATUS, &op);
+        if (err == ESP_OK && (op & BQ27220_OP_INITCOMP) != 0) break;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW("metalio_power", "BQ27220 op_status read failed err=%s", esp_err_to_name(err));
+        return err;
+    }
 
-    uint16_t ocv_pm = metalio_ocv_to_permille(v_ocv);
-    int64_t fcc_mas = (int64_t)s_gauge.fcc_mah * 3600LL;
-    int64_t ocv_mas = ((int64_t)ocv_pm * fcc_mas) / 1000LL;
+    uint16_t design_cap = 0, fcc = 0;
+    if (!(op & BQ27220_OP_CFGUPDATE) &&
+        bq27220_read_u16(BQ27220_REG_DESIGN_CAP, &design_cap) == ESP_OK &&
+        bq27220_read_u16(BQ27220_REG_FCC, &fcc) == ESP_OK &&
+        design_cap == METALIO_BQ_DESIGN_CAP_MAH &&
+        fcc >= METALIO_BQ_FCC_MIN_MAH && fcc <= METALIO_BQ_FCC_MAX_MAH &&
+        bq27220_nvs_cfg_ver_get() == METALIO_BQ_CFG_VER) {
+        ESP_LOGI("metalio_power", "BQ27220 ready design=%u fcc=%u", design_cap, fcc);
+        return ESP_OK;
+    }
 
-    if (!s_gauge.initialized) {
-        int ocv_delta = (int)s_gauge.nvs_boot.soc_permille - (int)ocv_pm;
-        if (ocv_delta < 0) ocv_delta = -ocv_delta;
-        if (s_gauge.nvs_loaded && ocv_delta <= 120) {
-            int64_t init_pm = ((int64_t)s_gauge.nvs_boot.soc_permille * 2LL + (int64_t)ocv_pm) / 3LL;
-            s_gauge.rem_mas = (init_pm * fcc_mas) / 1000LL;
-            s_gauge.shown_pct = s_gauge.nvs_boot.shown_pct;
-            if (s_gauge.nvs_boot.full_confirmed && mv >= METALIO_BAT_FULL_EXIT_MV) {
-                s_gauge.full_confirmed = true;
+    bool touched_security = false;
+    bool in_cfg = (op & BQ27220_OP_CFGUPDATE) != 0;
+
+    if (BQ27220_OP_SEC(op) == 3u) {
+        err = bq27220_ctrl_write(BQ27220_UNSEAL_KEY1);
+        if (err == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            err = bq27220_ctrl_write(BQ27220_UNSEAL_KEY2);
+        }
+        if (err != ESP_OK) goto cleanup;
+        touched_security = true;
+        vTaskDelay(pdMS_TO_TICKS(10));
+        err = bq27220_read_u16(BQ27220_REG_OP_STATUS, &op);
+        if (err != ESP_OK || BQ27220_OP_SEC(op) == 3u) {
+            ESP_LOGW("metalio_power", "BQ27220 unseal failed op=0x%04x", op);
+            if (err == ESP_OK) err = ESP_ERR_INVALID_STATE;
+            goto cleanup;
+        }
+    }
+
+    if (BQ27220_OP_SEC(op) == 2u) {
+        err = bq27220_ctrl_write(BQ27220_FULL_ACCESS_KEY);
+        if (err == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            err = bq27220_ctrl_write(BQ27220_FULL_ACCESS_KEY);
+        }
+        if (err != ESP_OK) goto cleanup;
+        touched_security = true;
+        vTaskDelay(pdMS_TO_TICKS(10));
+        err = bq27220_read_u16(BQ27220_REG_OP_STATUS, &op);
+        if (err != ESP_OK || BQ27220_OP_SEC(op) != 1u) {
+            ESP_LOGW("metalio_power", "BQ27220 full_access failed op=0x%04x", op);
+            if (err == ESP_OK) err = ESP_ERR_INVALID_STATE;
+            goto cleanup;
+        }
+    }
+
+    if (!in_cfg) {
+        err = bq27220_ctrl_write(BQ27220_SUBCMD_ENTER_CFG);
+        if (err != ESP_OK) goto cleanup;
+        for (int i = 0; i < 30; ++i) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            err = bq27220_read_u16(BQ27220_REG_OP_STATUS, &op);
+            if (err == ESP_OK && (op & BQ27220_OP_CFGUPDATE) != 0) {
+                in_cfg = true;
+                break;
             }
+        }
+        if (!in_cfg) {
+            ESP_LOGW("metalio_power", "BQ27220 enter_cfg timeout op=0x%04x", op);
+            if (err == ESP_OK) err = ESP_ERR_TIMEOUT;
+            goto cleanup;
+        }
+    }
+
+    static const struct {
+        uint16_t addr;
+        uint16_t val;
+    } k_params[] = {
+        {BQ27220_DM_CHARGING_VOLT,    4400u},
+        {BQ27220_DM_FCC,              METALIO_BQ_DESIGN_CAP_MAH},
+        {BQ27220_DM_DESIGN_CAP,       METALIO_BQ_DESIGN_CAP_MAH},
+        {BQ27220_DM_DESIGN_VOLT,      3850u},
+        {BQ27220_DM_CHARGE_TERM_VOLT, 100u},
+        {BQ27220_DM_FIXED_EDV0,       3350u},
+        {BQ27220_DM_FIXED_EDV1,       3460u},
+        {BQ27220_DM_FIXED_EDV2,       3540u},
+    };
+    for (size_t i = 0; i < sizeof(k_params) / sizeof(k_params[0]); ++i) {
+        err = bq27220_dm_write_u16(k_params[i].addr, k_params[i].val);
+        if (err != ESP_OK) goto cleanup;
+    }
+
+cleanup:
+    if (in_cfg) {
+        const uint16_t exit_cmd = (err == ESP_OK) ? BQ27220_SUBCMD_EXIT_REINIT : BQ27220_SUBCMD_EXIT_CFG;
+        esp_err_t exit_err = bq27220_ctrl_write(exit_cmd);
+        bool exited = false;
+        if (exit_err == ESP_OK) {
+            for (int i = 0; i < 30; ++i) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                if (bq27220_read_u16(BQ27220_REG_OP_STATUS, &op) == ESP_OK &&
+                    !(op & BQ27220_OP_CFGUPDATE) && (op & BQ27220_OP_INITCOMP)) {
+                    exited = true;
+                    break;
+                }
+            }
+        }
+        if (!exited) {
+            ESP_LOGW("metalio_power", "BQ27220 exit_cfg failed op=0x%04x err=%s",
+                     op, esp_err_to_name(exit_err));
+            if (err == ESP_OK) err = (exit_err != ESP_OK) ? exit_err : ESP_ERR_TIMEOUT;
+        }
+    }
+    if (touched_security || BQ27220_OP_SEC(op) != 3u) {
+        (void)bq27220_ctrl_write(BQ27220_SUBCMD_SEALED);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    if (err == ESP_OK) {
+        design_cap = 0;
+        fcc = 0;
+        if (bq27220_read_u16(BQ27220_REG_DESIGN_CAP, &design_cap) == ESP_OK &&
+            bq27220_read_u16(BQ27220_REG_FCC, &fcc) == ESP_OK &&
+            design_cap == METALIO_BQ_DESIGN_CAP_MAH &&
+            fcc >= METALIO_BQ_FCC_MIN_MAH && fcc <= METALIO_BQ_FCC_MAX_MAH) {
+            bq27220_nvs_cfg_ver_set(METALIO_BQ_CFG_VER);
+            ESP_LOGI("metalio_power",
+                     "BQ27220 configured design=%u fcc=%u charging_mv=4400 window_mv=100",
+                     design_cap, fcc);
         } else {
-            s_gauge.rem_mas = ocv_mas;
-            s_gauge.shown_pct = (int)((ocv_pm + 5u) / 10u);
-            if (s_gauge.shown_pct >= 100) s_gauge.shown_pct = 99;
-        }
-        s_gauge.initialized = true;
-        s_gauge.last_sample_us = now;
-        s_gauge.last_step_us = now;
-        s_gauge.charge_dir = raw_charging ? 1 : (discharging ? -1 : 0);
-        return s_gauge.shown_pct;
-    }
-
-    int64_t elapsed = now - s_gauge.last_sample_us;
-    s_gauge.last_sample_us = now;
-
-    if (elapsed > 0 && elapsed <= INT64_C(10000000) && current_ok) {
-        int eff_ma = (current_ma > 3 || current_ma < -3) ? current_ma : 0;
-        int64_t delta_mas = ((int64_t)eff_ma * elapsed) / INT64_C(1000000);
-        s_gauge.rem_mas += delta_mas;
-        if (s_gauge.rem_mas < 0) s_gauge.rem_mas = 0;
-        if (s_gauge.rem_mas > fcc_mas) s_gauge.rem_mas = fcc_mas;
-        if (s_gauge.learn_active) {
-            if (raw_charging) s_gauge.learn_active = false;
-            else if (eff_ma < -5) s_gauge.learn_discharged_mas += ((int64_t)(-eff_ma) * elapsed) / INT64_C(1000000);
+            ESP_LOGW("metalio_power", "BQ27220 verify_fcc failed design=%u fcc=%u",
+                     design_cap, fcc);
+            err = ESP_ERR_INVALID_RESPONSE;
         }
     }
-
-    int abs_ma = current_ok ? (current_ma < 0 ? -current_ma : current_ma) : 100;
-    int gain_pm;
-    if (elapsed >= INT64_C(300000000)) {
-        gain_pm = (abs_ma <= 120) ? 650 : 350;
-        int64_t diff = ocv_mas - s_gauge.rem_mas;
-        if (diff < 0) diff = -diff;
-        if (diff > (fcc_mas * 15LL) / 100LL) {
-            s_gauge.rem_mas = ocv_mas;
-            s_gauge.shown_pct = -1;
-            gain_pm = 0;
-        }
-    } else if (elapsed >= INT64_C(30000000)) {
-        gain_pm = (abs_ma <= 120) ? 250 : 120;
-    } else {
-        gain_pm = (abs_ma > 400) ? 8 : (abs_ma > 80) ? 15 : 40;
-    }
-    if (v_ocv <= 3500 && gain_pm > 0 && gain_pm < 150) gain_pm = 150;
-    if (gain_pm > 0) {
-        s_gauge.rem_mas += ((ocv_mas - s_gauge.rem_mas) * (int64_t)gain_pm) / 1000LL;
-        if (s_gauge.rem_mas < 0) s_gauge.rem_mas = 0;
-        if (s_gauge.rem_mas > fcc_mas) s_gauge.rem_mas = fcc_mas;
-    }
-
-    if (elapsed > INT64_C(70000000)) s_gauge.full_above_since_us = 0;
-    if (mv >= METALIO_BAT_FULL_CONFIRM_MV) {
-        if (s_gauge.full_above_since_us == 0) s_gauge.full_above_since_us = now;
-        if (now - s_gauge.full_above_since_us >= METALIO_BAT_FULL_HOLD_US) {
-            bool newly_full = !s_gauge.full_confirmed;
-            s_gauge.full_confirmed = true;
-            s_gauge.rem_mas = fcc_mas;
-            if (newly_full) {
-                s_gauge.learn_active = true;
-                s_gauge.learn_discharged_mas = 0;
-                metalio_gauge_nvs_save(true, now);
-            }
-        }
-    } else {
-        s_gauge.full_above_since_us = 0;
-    }
-    if (mv < METALIO_BAT_FULL_EXIT_MV && v_ocv < 4275) s_gauge.full_confirmed = false;
-
-    if (s_gauge.learn_active && !raw_charging && v_ocv <= 3571) {
-        int64_t est_mah = (s_gauge.learn_discharged_mas * 1000LL) / (900LL * 3600LL);
-        if (est_mah >= (int64_t)METALIO_BAT_FCC_MIN_MAH && est_mah <= (int64_t)METALIO_BAT_FCC_MAX_MAH) {
-            s_gauge.fcc_mah = (uint16_t)(((int64_t)s_gauge.fcc_mah * 3LL + est_mah + 2LL) / 4LL);
-            fcc_mas = (int64_t)s_gauge.fcc_mah * 3600LL;
-            s_gauge.rem_mas = ((int64_t)ocv_pm * fcc_mas) / 1000LL;
-            metalio_gauge_nvs_save(true, now);
-        }
-        s_gauge.learn_active = false;
-    }
-
-    int target = (int)((s_gauge.rem_mas * 100LL + fcc_mas / 2LL) / fcc_mas);
-    if (target < 0) target = 0;
-    if (target > 100) target = 100;
-    if (target >= 100 && !s_gauge.full_confirmed) target = 99;
-    if (s_gauge.full_confirmed) target = 100;
-
-    int dir = raw_charging ? 1 : (discharging ? -1 : 0);
-    if (s_gauge.shown_pct >= 0 && dir != s_gauge.charge_dir) {
-        s_gauge.last_step_us = now;
-        s_gauge.charge_dir = dir;
-    } else if (s_gauge.shown_pct < 0) {
-        s_gauge.charge_dir = dir;
-    }
-
-    if (s_gauge.shown_pct < 0) {
-        s_gauge.shown_pct = target;
-        s_gauge.last_step_us = now;
-    } else if (now - s_gauge.last_step_us >= METALIO_BAT_STEP_US) {
-        int max_step = (elapsed >= INT64_C(30000000)) ? (int)(elapsed / INT64_C(30000000)) : 1;
-        if (max_step < 1) max_step = 1;
-        if (max_step > 5) max_step = 5;
-        if (raw_charging || s_gauge.full_confirmed) {
-            if (target > s_gauge.shown_pct) {
-                int d = target - s_gauge.shown_pct;
-                s_gauge.shown_pct += (d < max_step) ? d : max_step;
-                s_gauge.last_step_us = now;
-            }
-        } else {
-            if (target < s_gauge.shown_pct) {
-                int d = s_gauge.shown_pct - target;
-                s_gauge.shown_pct -= (d < max_step) ? d : max_step;
-                s_gauge.last_step_us = now;
-            }
-        }
-    }
-    metalio_gauge_nvs_save(false, now);
-    return s_gauge.shown_pct;
+    return err;
 }
 
 static void battery(void) {
@@ -412,11 +429,20 @@ static void battery(void) {
     }
     const bool was_charging=(state.flags&PMU_STATUS_CHARGING_ACTIVE)!=0;
     uint8_t r[2]; state.flags &= ~(PMU_STATUS_BATTERY_VALID|PMU_STATUS_CHARGING_ACTIVE); state.quick_ok=false;
-    unsigned mv = 0;
-    bool mv_ok = false;
+    unsigned mv = 0, soc = 0;
+    bool mv_ok = false, soc_ok = false;
     if (metalio_read(0x55,0x08,r,2)==ESP_OK) {
         mv = (unsigned)r[0] | ((unsigned)r[1] << 8);
         if (mv >= 2500u && mv <= 5000u) mv_ok = true;
+    }
+    if (metalio_read(0x55,0x2c,r,2)==ESP_OK) {
+        soc = (unsigned)r[0] | ((unsigned)r[1] << 8);
+        if (soc <= 100u) soc_ok = true;
+    }
+    if (mv_ok && soc_ok) {
+        state.battery_mv = (uint16_t)mv;
+        state.soc_permille = (uint16_t)(soc * 10u);
+        state.flags |= PMU_STATUS_BATTERY_VALID;
     }
     // 官方BQ27220说明：0x0C为有符号mA，±5mA死区；VBUS_STAT因关闭DPDM不能判断插电。
     // Vendor BQ27220 guidance:0x0C is signed mA with a±5mA deadband; disabled DPDM makes VBUS_STAT unsuitable for detecting input.
@@ -438,37 +464,25 @@ static void battery(void) {
     if(known)charge_valid_at=now;
     else charging=was_charging&&charge_valid_at&&now-charge_valid_at<6000000;
 
-    int pct = -1;
-    if (mv_ok) {
-        const bool raw_charging = current_ok ? (current_ma > 5) : charging;
-        const bool discharging = current_ok ? (current_ma < -5) : !charging;
-        pct = metalio_gauge_update(mv, current_ok, current_ma, raw_charging, discharging, now);
-        state.battery_mv = (uint16_t)mv;
-        state.soc_permille = (uint16_t)(pct * 10);
-        state.flags |= PMU_STATUS_BATTERY_VALID;
-    } else {
-        s_gauge.full_above_since_us = 0;
-    }
-    const bool ui_charging = charging && (pct < 100);
     state.charge_state=known?(charging?PMU_CHARGE_CHARGING:PMU_CHARGE_NOT_CHARGING):PMU_CHARGE_UNKNOWN;
-    if(ui_charging)state.flags|=PMU_STATUS_CHARGING_ACTIVE;
-    state.status_ok=(state.flags&PMU_STATUS_BATTERY_VALID)!=0 || charger_ok || current_ok || (!known&&ui_charging);
+    if(charging)state.flags|=PMU_STATUS_CHARGING_ACTIVE;
+    state.status_ok=(state.flags&PMU_STATUS_BATTERY_VALID)!=0 || charger_ok || current_ok || (!known&&charging);
     // 单次I2C失败仅短暂保留已确认图标；明确拔电/停止/OTG立即清除，六秒内无有效依据则过期。
     // Briefly retain a confirmed icon through an I2C fault; explicit discharge/disable/OTG clears it immediately, and evidence expires within six seconds.
     static uint32_t previous=UINT32_MAX;
     const uint32_t status=(charger_ok?(uint32_t)charger|((uint32_t)control<<8)|((uint32_t)otg<<16):0x00ffffffu)|
-        (ui_charging?0x01000000u:0)|(current_ok?0x02000000u:0);
+        (charging?0x01000000u:0)|(current_ok?0x02000000u:0);
     if(status!=previous){
         previous=status;
         ESP_LOGI("metalio_power","battery valid=%u mv=%u soc=%u current=%s/%d mA charging=%u charger=%s status=%02x control=%02x otg=%02x",
             (unsigned)((state.flags&PMU_STATUS_BATTERY_VALID)!=0),state.battery_mv,state.soc_permille,
-            current_ok?"valid":"unavailable",current_ma,(unsigned)ui_charging,
+            current_ok?"valid":"unavailable",current_ma,(unsigned)charging,
             charger_ok?"online":"unavailable",charger,control,otg);
     }
 }
 esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus,const read_pico_pmu_config_t *cfg) {
     (void)bus;(void)cfg; ready=metalio_ioe()!=NULL; state.present=ready;
-    if (ready) { held=candidate=metalio_key_down(); down_since=candidate_since=esp_timer_get_time()/1000; metalio_gauge_nvs_load(); battery(); (void)rtc_read(); }
+    if (ready) { held=candidate=metalio_key_down(); down_since=candidate_since=esp_timer_get_time()/1000; (void)bq27220_configure(); battery(); (void)rtc_read(); }
     if (ready && !key_task && xTaskCreate(key_feed,"metalio_keys",2048,NULL,5,&key_task)!=pdPASS) ready=false;
     return ready?ESP_OK:ESP_ERR_INVALID_STATE;
 }
@@ -520,7 +534,6 @@ bool read_pico_pmu_take_key_wakeup_single(void) {
 esp_err_t read_pico_pmu_report_sleep(void) { return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t read_pico_pmu_report_ready(void) { return ready?ESP_OK:ESP_ERR_INVALID_STATE; }
 esp_err_t read_pico_pmu_power_off(void) {
-    if (s_gauge.initialized) metalio_gauge_nvs_save(true, esp_timer_get_time());
     metalio_poweroff();
     return ESP_OK;
 }

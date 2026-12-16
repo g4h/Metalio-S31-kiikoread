@@ -52,6 +52,12 @@
 #if KIIKO_BOARD_METALIO47
 #include "anti_fade.h"
 #include "sd_recovery.h"
+#ifdef ESP_PLATFORM
+#include "metalio_audio_s31.h"
+#ifdef CONFIG_PM_ENABLE
+#include "esp_pm.h"
+#endif
+#endif
 #else
 #endif
 #include "auto_lock.h"
@@ -524,9 +530,33 @@ static void app_present_impl(app_ctx_t* ctx, const app_desc_t* app, app_redraw_t
 #undef LATENCY_PRESENT_DONE
 }
 
+#if KIIKO_BOARD_METALIO47 && defined(ESP_PLATFORM) && defined(CONFIG_PM_ENABLE)
+static esp_pm_lock_handle_t s_cpu_max_lock;
+static bool s_cpu_max_held;
+static void app_pm_init(void) {
+    if (!s_cpu_max_lock &&
+        esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "app_active", &s_cpu_max_lock) == ESP_OK &&
+        esp_pm_lock_acquire(s_cpu_max_lock) == ESP_OK) {
+        s_cpu_max_held = true;
+    }
+}
+static void app_pm_set_active(bool active) {
+    if (!s_cpu_max_lock || active == s_cpu_max_held) return;
+    if (active) {
+        if (esp_pm_lock_acquire(s_cpu_max_lock) == ESP_OK) s_cpu_max_held = true;
+    } else {
+        if (esp_pm_lock_release(s_cpu_max_lock) == ESP_OK) s_cpu_max_held = false;
+    }
+}
+#else
+static inline void app_pm_init(void) {}
+static inline void app_pm_set_active(bool active) { (void)active; }
+#endif
+
 // 将系统页策略限制在实际推屏作用域；下拉玻璃、锁屏及阅读不继承它。
 // Scope system policy to presentation so quick-menu glass, lock and reader do not inherit it.
 void app_present(app_ctx_t* ctx,const app_desc_t* app,app_redraw_t redraw) {
+    if (redraw != APP_REDRAW_NONE) app_pm_set_active(true);
     const bool root_switch=redraw==APP_REDRAW_PAGE &&
         s_presented_root && s_presented_root!=app && main_page_ready(ctx,app);
     const bool text_shelf = app_settings_shelf_style() == 7;
@@ -706,19 +736,40 @@ static void ai_dismiss(app_ctx_t *ctx,const app_desc_t *current,bool present){
     if(!restored){if(present)app_present(ctx,current,APP_REDRAW_FULL);else if(current->render)current->render(ctx,ctx->fb);}
     else if(present)ai_push(ctx,current,rect);
 }
-static app_redraw_t ai_short_action(app_ctx_t *ctx,const app_desc_t *current){
-    app_ai_action_t action=app_settings_ai_short();
+static app_redraw_t key_turn_page(app_ctx_t *ctx,const app_desc_t *current,int dir){
+    if(current==&app_book)return app_book_key_turn(ctx,dir);
+    if(current->on_key)return current->on_key(ctx,dir>0?UI_KEY_3:UI_KEY_1);
+    return APP_REDRAW_NONE;
+}
+static app_redraw_t ai_run_action(app_ctx_t *ctx,const app_desc_t *current,app_ai_action_t action,bool *lock_requested){
     if(action==APP_AI_NONE)return APP_REDRAW_NONE;
     if(action==APP_AI_BOOKMARK){
         if(current!=&app_book || !app_book_reader_body_visible())return APP_REDRAW_NONE;
         if(app_book_ai_bookmark())(void)metalio_haptic_click();
         return APP_REDRAW_PAGE;
     }
+    if(action==APP_AI_NEXT_PAGE||action==APP_AI_PREV_PAGE){
+        return key_turn_page(ctx,current,action==APP_AI_NEXT_PAGE?1:-1);
+    }
     (void)metalio_haptic_click();
     if(action==APP_AI_REFRESH)return APP_REDRAW_FULL;
     if(action==APP_AI_FRONTLIGHT){metalio_frontlight_toggle();return APP_REDRAW_NONE;}
-    if(action==APP_AI_HOME)ui_nav_request(ctx,0);
+    if(action==APP_AI_HOME){ui_nav_request(ctx,0);return APP_REDRAW_NONE;}
+    if(action==APP_AI_ANKI){extern const app_desc_t app_anki;ctx->request_app=&app_anki;return APP_REDRAW_NONE;}
+    if(action==APP_AI_SHELF){ui_nav_request(ctx,1);return APP_REDRAW_NONE;}
+    if(action==APP_AI_LOCK && lock_requested){*lock_requested=true;return APP_REDRAW_NONE;}
     return APP_REDRAW_NONE;
+}
+static app_ai_action_t ai_long_to_action(app_ai_long_action_t long_action){
+    switch(long_action){
+        case APP_AI_LONG_REFRESH:return APP_AI_REFRESH;
+        case APP_AI_LONG_FRONTLIGHT:return APP_AI_FRONTLIGHT;
+        case APP_AI_LONG_HOME:return APP_AI_HOME;
+        case APP_AI_LONG_ANKI:return APP_AI_ANKI;
+        case APP_AI_LONG_SHELF:return APP_AI_SHELF;
+        case APP_AI_LONG_LOCK:return APP_AI_LOCK;
+        default:return APP_AI_NONE;
+    }
 }
 #endif
 
@@ -1039,7 +1090,11 @@ void app_loop_run(const app_loop_config_t* config) {
     int64_t last_font_retry_ms = 0;
     int64_t last_media_poll_ms = 0;
     int64_t last_network_poll_ms = 0;
+#if KIIKO_BOARD_METALIO47
+    int64_t last_pmu_poll_ms = 0;
+#endif
     int64_t last_input_ms = esp_timer_get_time() / 1000;
+    app_pm_init();
     uint32_t last_ble_input = ble_pt_input_serial();
     unsigned idle_minutes = app_settings_auto_lock_minutes();
     unsigned cover_policy = (unsigned)app_settings_main_refresh_mode() | ((unsigned)app_settings_system_contrast() << 8);
@@ -1104,12 +1159,21 @@ void app_loop_run(const app_loop_config_t* config) {
         debounce_touch(&latest, &touch, released);
         ctx.now_ms = esp_timer_get_time() / 1000;
 #if KIIKO_BOARD_METALIO47
-        // S31无后台CW32快照，轮询BQ/充电器（适配器内部每2秒限流）。
-        // S31 polls its gauge/charger; the adapter rate-limits I2C to once per two seconds.
-        if (read_pico_pmu_ready()) (void)read_pico_pmu_poll();
+        // S31无后台CW32快照，轮询BQ/充电器；空闲未插电放宽至10秒，交互或充电恢复2秒。
+        if (read_pico_pmu_ready()) {
+            const int64_t pmu_interval = (ctx.now_ms - last_input_ms < 5000 ||
+                pmu_battery_charging(read_pico_pmu_get())) ? 2000 : 10000;
+            if (!last_pmu_poll_ms || ctx.now_ms - last_pmu_poll_ms >= pmu_interval) {
+                last_pmu_poll_ms = ctx.now_ms;
+                (void)read_pico_pmu_poll();
+            }
+        }
 #else
 #endif
-        if (err == ESP_OK && (touch.touched || released)) last_input_ms = ctx.now_ms;
+        if (err == ESP_OK && (touch.touched || released)) {
+            last_input_ms = ctx.now_ms;
+            app_pm_set_active(true);
+        }
         if (ctx.now_ms - last_network_poll_ms >= 500) {
             last_network_poll_ms = ctx.now_ms;
             read_pico_transfer_service_poll();
@@ -1150,7 +1214,10 @@ void app_loop_run(const app_loop_config_t* config) {
         }
 #endif
 
-        if (ctx.now_ms - last_media_poll_ms >= MEDIA_POLL_INTERVAL_MS) {
+        const int64_t media_interval = (!touch.touched && ctx.now_ms - last_input_ms >= 5000 &&
+            media_mounted && !media_invalidated && !read_pico_sd_needs_recovery())
+            ? 2000 : MEDIA_POLL_INTERVAL_MS;
+        if (ctx.now_ms - last_media_poll_ms >= media_interval) {
             last_media_poll_ms = ctx.now_ms;
             if (poll_media(&ctx, current, &media_mounted, &media_invalidated)) {
                 power_dialog_open = false;
@@ -1187,13 +1254,18 @@ void app_loop_run(const app_loop_config_t* config) {
                 held_key=-1;cancel_gesture(&ctx,current,&gesture);last_input_ms=ctx.now_ms;ai_owned=true;
                 if(s_ai.open)ai_dismiss(&ctx,current,true);
                 else if(ai_event==METALIO_AI_LONG){
-                    int64_t at=esp_timer_get_time();(void)at;
-                    if(ui_ai_menu_begin(&s_ai,ctx.fb,app_settings_ai_short(),current==&app_book&&app_book_reader_body_visible())){
-                        ESP_LOGI(TAG,"AI menu compose=%lldms",(long long)((esp_timer_get_time()-at)/1000));
-                        (void)metalio_haptic_click();ai_push(&ctx,current,s_ai.rect);
+                    app_ai_long_action_t long_act=app_settings_ai_long();
+                    if(long_act==APP_AI_LONG_MENU){
+                        int64_t at=esp_timer_get_time();(void)at;
+                        if(ui_ai_menu_begin(&s_ai,ctx.fb,app_settings_ai_short(),current==&app_book&&app_book_reader_body_visible())){
+                            ESP_LOGI(TAG,"AI menu compose=%lldms",(long long)((esp_timer_get_time()-at)/1000));
+                            (void)metalio_haptic_click();ai_push(&ctx,current,s_ai.rect);
+                        }
+                    }else{
+                        present_page(&ctx,current,&gesture,ai_run_action(&ctx,current,ai_long_to_action(long_act),&quick_lock_requested));
                     }
                 }else if(ai_event==METALIO_AI_SHORT){
-                    present_page(&ctx,current,&gesture,ai_short_action(&ctx,current));
+                    present_page(&ctx,current,&gesture,ai_run_action(&ctx,current,app_settings_ai_short(),&quick_lock_requested));
                 }
             }
             if(s_ai.open){
@@ -1351,6 +1423,7 @@ void app_loop_run(const app_loop_config_t* config) {
                         prepare_lock(&ctx, current, true);
                         extern const app_desc_t app_book;
                         main_lock_boundary();
+                        app_pm_set_active(true);
                         enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, ctx.acc, ctx.tp,
                                              current == &app_book && app_book_reader_body_visible());
                         display_request_full_refresh();
@@ -1554,10 +1627,17 @@ void app_loop_run(const app_loop_config_t* config) {
                     extern const app_desc_t app_book;
                     bool reader_power_lock = !menu_open && current == &app_book &&
                         app_book_reader_body_visible() && app_settings_reader_power_turn();
+#if KIIKO_BOARD_METALIO47
+                    app_power_long_action_t pwr_long = app_settings_power_long();
+                    if (reader_power_lock || pwr_long == APP_PWR_LONG_LOCK) {
+#else
                     if (reader_power_lock) {
+#endif
                         prepare_lock(&ctx, current, true);
                         main_lock_boundary();
-                        enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, ctx.acc, ctx.tp, true);
+                        app_pm_set_active(true);
+                        enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, ctx.acc, ctx.tp,
+                                             !menu_open && current == &app_book && app_book_reader_body_visible());
                         display_request_full_refresh();
                         ctx.now_ms = esp_timer_get_time() / 1000;
                         last_input_ms = ctx.now_ms;
@@ -1568,21 +1648,39 @@ void app_loop_run(const app_loop_config_t* config) {
                         ctx.released = false;
                         app_present(&ctx, current, APP_REDRAW_PAGE);
                     } else {
-                        power_dialog_open = true;
-                        ui_power_dialog_reset(&power_dialog, touch.touched);
-                        ctx.request_app = NULL;
-                        ctx.request_return = ctx.request_menu = false;
-                        main_lock_boundary();
-                        ui_text_set_system_scale(true);
-                        ui_power_dialog_draw(ctx.fb, &power_dialog);
-                        enum EpdDrawError result = update_display_area_with(
-                            ctx.hl, &E0470_WAVEFORM, MODE_GL16, ui_power_dialog_rect());
-                        guard_draw_result(ctx.hl, result);
-                        if (result != EPD_DRAW_SUCCESS) {
-                            power_dialog_open = false;
-                            ui_power_dialog_end();
-                            ui_power_dialog_reset(&power_dialog, touch.touched);
+#if KIIKO_BOARD_METALIO47
+                        if (pwr_long == APP_PWR_LONG_FRONTLIGHT) {
+                            (void)metalio_haptic_click();
+                            metalio_frontlight_toggle();
+                        } else if (pwr_long == APP_PWR_LONG_NONE) {
+                            /* no-op */
+                        } else if (pwr_long == APP_PWR_LONG_POWEROFF) {
+                            prepare_lock(&ctx, current, true);
+                            main_lock_boundary();
+                            ui_power_final_draw(ctx.fb, false);
+                            guard_draw_result(ctx.hl, update_display_full(ctx.hl));
+                            epd_poweroff();
+                            (void)app_enter_host_sleep(APP_SLEEP_OFF);
                             app_present(&ctx, current, APP_REDRAW_FULL);
+                        } else
+#endif
+                        {
+                            power_dialog_open = true;
+                            ui_power_dialog_reset(&power_dialog, touch.touched);
+                            ctx.request_app = NULL;
+                            ctx.request_return = ctx.request_menu = false;
+                            main_lock_boundary();
+                            ui_text_set_system_scale(true);
+                            ui_power_dialog_draw(ctx.fb, &power_dialog);
+                            enum EpdDrawError result = update_display_area_with(
+                                ctx.hl, &E0470_WAVEFORM, MODE_GL16, ui_power_dialog_rect());
+                            guard_draw_result(ctx.hl, result);
+                            if (result != EPD_DRAW_SUCCESS) {
+                                power_dialog_open = false;
+                                ui_power_dialog_end();
+                                ui_power_dialog_reset(&power_dialog, touch.touched);
+                                app_present(&ctx, current, APP_REDRAW_FULL);
+                            }
                         }
                     }
                 } else if (!power_dialog_open) {
@@ -1596,9 +1694,34 @@ void app_loop_run(const app_loop_config_t* config) {
                         present_page(&ctx, current, &gesture, power_redraw);
                         ctx.consumed = true;
                     } else {
+#if KIIKO_BOARD_METALIO47
+                        app_power_short_action_t pwr_short = quick_lock_requested ? APP_PWR_SHORT_LOCK : app_settings_power_short();
+                        if (pwr_short != APP_PWR_SHORT_LOCK) {
+                            if (pwr_short == APP_PWR_SHORT_FRONTLIGHT) {
+                                (void)metalio_haptic_click();
+                                metalio_frontlight_toggle();
+                            } else if (pwr_short == APP_PWR_SHORT_REFRESH) {
+                                (void)metalio_haptic_click();
+                                present_page(&ctx, current, &gesture, APP_REDRAW_FULL);
+                            } else if (pwr_short == APP_PWR_SHORT_HOME) {
+                                (void)metalio_haptic_click();
+                                ui_nav_request(&ctx, 0);
+                            } else if (pwr_short == APP_PWR_SHORT_ANKI) {
+                                (void)metalio_haptic_click();
+                                extern const app_desc_t app_anki;
+                                ctx.request_app = &app_anki;
+                            } else if (pwr_short == APP_PWR_SHORT_NEXT_PAGE || pwr_short == APP_PWR_SHORT_PREV_PAGE) {
+                                present_page(&ctx, current, &gesture,
+                                             key_turn_page(&ctx, current, pwr_short == APP_PWR_SHORT_NEXT_PAGE ? 1 : -1));
+                                ctx.consumed = true;
+                            }
+                        } else
+#endif
+                        {
                         prepare_lock(&ctx, current, true);
                         extern const app_desc_t app_book;
                         main_lock_boundary();
+                        app_pm_set_active(true);
                         enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, ctx.acc, ctx.tp,
                                              !menu_open && current == &app_book && app_book_reader_body_visible());
                         display_request_full_refresh();
@@ -1613,6 +1736,7 @@ void app_loop_run(const app_loop_config_t* config) {
                         // Still the same page; redraw so the lock image does not stay.
                         if (menu_open) present_menu(&ctx, current, menu_leaf, &feedback);
                         else app_present(&ctx, current, APP_REDRAW_PAGE);
+                        }
                     }
                 }
             }
@@ -1759,6 +1883,7 @@ void app_loop_run(const app_loop_config_t* config) {
             prepare_lock(&ctx, current, false);
             extern const app_desc_t app_book;
             main_lock_boundary();
+            app_pm_set_active(true);
             enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, ctx.acc, ctx.tp,
                                  !menu_open && current == &app_book && app_book_reader_body_visible());
             display_request_full_refresh();
@@ -1865,8 +1990,22 @@ void app_loop_run(const app_loop_config_t* config) {
         }
 #else
 #endif
-        // 连续列表相位期间缩短等待；每次仍读触摸，并给其他任务让出一个调度周期。
-        // Reduce waits during continuous list phases; poll touch each time and yield one scheduling tick.
+        // 连续列表相位期间缩短等待；静止超过2秒放宽主循环并释放CPU高频锁让DFS降频节能。
+        // Reduce waits during continuous list phases; relax polling and allow DFS downclocking after 2s idle.
+#if KIIKO_BOARD_METALIO47
+        bool loop_idle = !touch.touched && !was_touched && !pressed && !released &&
+            held_key < 0 && !ui_click_feedback_active() && !ui_click_feedback_nav_pending() &&
+            !menu_open && !power_dialog_open && !s_quick.open && !quick_input_owned && !ai_overlay_open() &&
+            !idle_blocked && !ble_pt_connected() &&
+            !ctx.request_app && !ctx.request_menu && !ctx.request_return && !ctx.consumed &&
+            (ctx.now_ms - last_input_ms >= 2000);
+#ifdef ESP_PLATFORM
+        if (loop_idle && metalio_audio_busy()) loop_idle = false;
+#endif
+        app_pm_set_active(!loop_idle);
+        vTaskDelay(pdMS_TO_TICKS(loop_idle ? 25 : LOOP_TICK_MS));
+#else
         vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
+#endif
     }
 }

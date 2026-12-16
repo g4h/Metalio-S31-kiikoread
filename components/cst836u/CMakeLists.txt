@@ -5,7 +5,7 @@ idf_component_register(
     SRCS ${kiiko_selected_sources}
     INCLUDE_DIRS "include"
     REQUIRES metalio_hw esp_driver_gpio esp_driver_i2c
-    PRIV_REQUIRES metalio_hw freertos
+    PRIV_REQUIRES metalio_hw freertos esp_timer
 )
 
 else()

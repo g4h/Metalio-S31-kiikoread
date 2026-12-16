@@ -618,6 +618,21 @@ static int title_lines(uint8_t *fb,const char *text,uint8_t background) {
     for(unsigned i=0;i<2;++i)if(lines[i][0])ui_text_fixed_context_aa_vc(fb,264,312+44*i,px,lines[i],text,EPD_DRAW_ALIGN_LEFT,0,background);
     return lines[1][0]?2:1;
 }
+static void draw_card_b(uint8_t *fb, EpdRect box, int radius, uint8_t edge) {
+    ui_fill_round_rect(fb, box, radius, UI_GRAY_WHITE);
+    ui_draw_round_rect(fb, box, radius, edge);
+    ui_draw_round_rect(fb, ui_inset_rect(box, 1), radius > 1 ? radius - 1 : 0, edge);
+}
+static const char *home_ext_badge(const char *path) {
+    const char *ext = path ? strrchr(path, '.') : NULL;
+    if (!ext) return "";
+    if (!strcasecmp(ext, ".epub")) return "EPUB";
+    if (!strcasecmp(ext, ".mobi")) return "MOBI";
+    if (!strcasecmp(ext, ".azw3")) return "AZW3";
+    if (!strcasecmp(ext, ".azw")) return "AZW";
+    if (!strcasecmp(ext, ".txt")) return "TXT";
+    return "";
+}
 static void render_root(uint8_t *fb) {
 #ifdef KIIKO_LOCAL_LATENCY
     int64_t probe_home=esp_timer_get_time();
@@ -630,66 +645,83 @@ static void render_root(uint8_t *fb) {
     uint64_t total_min=book_ticket_total_seconds()/60,total_h=total_min/60,total_m=total_min%60;
     if(total_h>0)snprintf(value,sizeof(value),"%u分钟 · 总%llu时%llu分",seconds/60,(unsigned long long)total_h,(unsigned long long)total_m);
     else snprintf(value,sizeof(value),"%u分钟 · 总%llu分",seconds/60,(unsigned long long)total_m);
-    int time_px=28;while(time_px>22&&ui_text_fixed_width_px(time_px,value)>334)--time_px;
-    fit(value,time_px,334);label(fb,490,118,time_px,value,EPD_DRAW_ALIGN_RIGHT,0x30);
-    ring(fb,540,118,30,7,seconds,app_settings_home_goal_minutes()*60);
+    EpdRect stat_pill={164,86,412,64};
+    draw_card_b(fb,stat_pill,32,0x20);
+    ring(fb,194,118,18,5,seconds,app_settings_home_goal_minutes()*60);
+    int time_px=28;while(time_px>21&&ui_text_fixed_width_px(time_px,value)>336)--time_px;
+    fit(value,time_px,336);label(fb,562,118,time_px,value,EPD_DRAW_ALIGN_RIGHT,0x10);
     if(s_avatar_ready)ui_wallpaper_draw_avatar(fb,s_avatar,(EpdRect){588,88,60,60},30);
-    else {epd_fill_circle(618,118,30,0x30,fb);label(fb,618,118,30,"K",EPD_DRAW_ALIGN_CENTER,0xff);}
+    else {epd_fill_circle(618,118,30,0x30,fb);label(fb,618,118,30,"A",EPD_DRAW_ALIGN_CENTER,0xff);}
     HOME_STAGE("header");
 #if KIIKO_BOARD_METALIO47
     const uint8_t card_gray=0xff;
 #else
     const uint8_t card_gray=app_settings_main_fast_refresh()?0xff:0xee;
 #endif
-    ui_fill_round_rect(fb,(EpdRect){36,184,612,378},28,card_gray);
-    home_frame(fb,(EpdRect){36,184,612,378},28);
-    for(int side=0;side<2;++side) {
-        int x=side?648:36;epd_fill_circle(x,252,14,0xff,fb);circle_frame(fb,x,252,14);
-        ui_fill_rect_fast((EpdRect){side?x:0,237,side?36:36,30},0xff,fb);
-    }
-    label_on(fb,60,222,24,"最近阅读",EPD_DRAW_ALIGN_LEFT,0x60,card_gray);
+    draw_card_b(fb,(EpdRect){36,184,612,378},24,0x10);
+    EpdRect badge_rect={60,200,144,40};
+    ui_fill_round_rect(fb,badge_rect,20,0xe8);
+    label_on(fb,132,220,25,"最近阅读",EPD_DRAW_ALIGN_CENTER,0x10,0xe8);
+    home_book_t *b=featured();
     if(s_excerpt[0]) {
         char quote[BOOK_EXCERPT_CAP+12];snprintf(quote,sizeof(quote),"“%s”",s_excerpt);
-        int px=22;while(px>16&&ui_text_fixed_width_px(px,quote)>426)--px;
-        if(ui_text_fixed_width_px(px,quote)<=426)label_on(fb,622,222,px,quote,EPD_DRAW_ALIGN_RIGHT,0x60,card_gray);
+        int px=25;while(px>18&&ui_text_fixed_width_px(px,quote)>404)--px;
+        if(ui_text_fixed_width_px(px,quote)<=404)label_on(fb,622,220,px,quote,EPD_DRAW_ALIGN_RIGHT,0x50,card_gray);
+    } else if(b->path[0]) {
+        const char *ext_badge=home_ext_badge(b->path);
+        if(ext_badge[0]) {
+            EpdRect ext_rect={530,202,92,36};
+            ui_fill_round_rect(fb,ext_rect,18,0xe8);
+            label_on(fb,576,220,22,ext_badge,EPD_DRAW_ALIGN_CENTER,0x20,0xe8);
+        }
     }
-    ui_draw_separator(fb,252,66,552,0x50);
+    ui_hairline(fb,254,60,564,0xc0);
     HOME_STAGE("card_top");
-    home_book_t *b=featured();
     if(b->path[0]) {
         // 按住整张卡片时封面轻抬4px；原边框不动，不追加黑框或整页刷新。
         // Lift the cover4px while holding any part of the card; keep its frame still without extra boxes/full refreshes.
         draw_cover(fb,b,(EpdRect){60,continue_card_pressed()?274:278,176,240});
         int rows=title_lines(fb,b->title,card_gray);
-        if(b->author[0]) {char author[128];snprintf(author,sizeof(author),"%s",b->author);fit(author,25,358);label_on(fb,264,rows==2?406:367,25,author,EPD_DRAW_ALIGN_LEFT,0x50,card_gray);}
+        if(b->author[0]) {char author[128];snprintf(author,sizeof(author),"%s",b->author);fit(author,28,358);label_on(fb,264,rows==2?404:366,28,author,EPD_DRAW_ALIGN_LEFT,0x50,card_gray);}
+        EpdRect track={264,440,358,10};ui_fill_round_rect(fb,track,5,0xd8);
+        track.width=358*(b->has_progress?b->progress.pct:0)/100;if(track.width)ui_fill_round_rect(fb,track,5,0x10);
         snprintf(value,sizeof(value),"已读 %u%%",b->has_progress?b->progress.pct:0);
-        label_on(fb,264,482,27,value,EPD_DRAW_ALIGN_LEFT,0x20,card_gray);
-        label_on(fb,622,482,24,"继续阅读 ›",EPD_DRAW_ALIGN_RIGHT,0,card_gray);
-        EpdRect track={264,511,358,7};ui_fill_round_rect(fb,track,3,0xcc);
-        track.width=358*(b->has_progress?b->progress.pct:0)/100;if(track.width)ui_fill_round_rect(fb,track,3,0x30);
-    } else label_on(fb,342,410,23,"打开一本书后，会在这里继续阅读",EPD_DRAW_ALIGN_CENTER,0x60,card_gray);
+        label_on(fb,264,494,30,value,EPD_DRAW_ALIGN_LEFT,0x20,card_gray);
+        EpdRect cta={440,466,182,56};
+        ui_fill_round_rect(fb,cta,28,UI_GRAY_BLACK);
+        label(fb,531,494,26,"继续阅读 ›",EPD_DRAW_ALIGN_CENTER,UI_GRAY_WHITE);
+    } else label_on(fb,342,410,26,"打开一本书后，会在这里继续阅读",EPD_DRAW_ALIGN_CENTER,0x60,card_gray);
     HOME_STAGE("card_body");
-    ui_draw_separator(fb,606,36,612,0x50);
     {
-        EpdRect anki_card = {36, 650, 296, 310};
-        ui_fill_round_rect(fb, anki_card, 18, card_gray);
-        ui_draw_control_frame(fb, anki_card, 18, 0);
-        label_on(fb, 184, 735, 38, "背单词", EPD_DRAW_ALIGN_CENTER, 0, card_gray);
-        label_on(fb, 184, 800, 22, "Anki 词库与语音", EPD_DRAW_ALIGN_CENTER, 0x40, card_gray);
-        label_on(fb, 184, 880, 22, "点击进入 ›", EPD_DRAW_ALIGN_CENTER, 0x20, card_gray);
-        label(fb, 184, 985, 22, "背单词", EPD_DRAW_ALIGN_CENTER, 0x50);
+        EpdRect anki_card = {36, 594, 296, 432};
+        draw_card_b(fb, anki_card, 24, 0x10);
+        label_on(fb, 60, 644, 38, "背单词", EPD_DRAW_ALIGN_LEFT, 0, card_gray);
+        EpdRect tag = {226, 625, 84, 38};
+        ui_fill_round_rect(fb, tag, 19, UI_GRAY_BLACK);
+        label(fb, 268, 644, 22, "Anki", EPD_DRAW_ALIGN_CENTER, UI_GRAY_WHITE);
+        ui_hairline(fb, 684, 60, 248, 0xc0);
+        label_on(fb, 60, 746, 27, "FSRS 记忆算法", EPD_DRAW_ALIGN_LEFT, 0x30, card_gray);
+        label_on(fb, 60, 796, 25, "离线词库与语音", EPD_DRAW_ALIGN_LEFT, 0x50, card_gray);
+        EpdRect cta = {60, 936, 248, 62};
+        draw_card_b(fb, cta, 20, UI_GRAY_BLACK);
+        label_on(fb, 184, 967, 28, "开始复习 ›", EPD_DRAW_ALIGN_CENTER, 0, card_gray);
     }
     HOME_STAGE("component");
-    if(s_reading_days_valid) {
-        static const char *const wd[]={"星期日","星期一","星期二","星期三","星期四","星期五","星期六"};
-        snprintf(value,sizeof(value),"%d月%d日",s_date.tm_mon+1,s_date.tm_mday);
-        label(fb,354,665,30,value,EPD_DRAW_ALIGN_LEFT,0);
-        label(fb,642,665,24,wd[s_date.tm_wday],EPD_DRAW_ALIGN_RIGHT,0x50);
-        int start=(s_date.tm_wday+7-(s_date.tm_mday-1)%7)%7;
-        int rows=(start+month_length(&s_date)+6)/7;
-        calendar(fb,375,754,42,rows==6?38:48,26,app_settings_home_goal_minutes()*60);
-    } else label(fb,496,754,22,"请先设置日期与时间",EPD_DRAW_ALIGN_CENTER,0x60);
-    label(fb,642,985,22,"· 已闭环",EPD_DRAW_ALIGN_RIGHT,0x50);
+    {
+        EpdRect cal_card = {352, 594, 296, 432};
+        draw_card_b(fb, cal_card, 24, 0x50);
+        if(s_reading_days_valid) {
+            static const char *const wd[]={"星期日","星期一","星期二","星期三","星期四","星期五","星期六"};
+            snprintf(value,sizeof(value),"%d月%d日",s_date.tm_mon+1,s_date.tm_mday);
+            label(fb,374,644,30,value,EPD_DRAW_ALIGN_LEFT,0);
+            label(fb,626,644,24,wd[s_date.tm_wday],EPD_DRAW_ALIGN_RIGHT,0x50);
+            ui_hairline(fb,684,374,252,0xc0);
+            int start=(s_date.tm_wday+7-(s_date.tm_mday-1)%7)%7;
+            int rows=(start+month_length(&s_date)+6)/7;
+            calendar(fb,382,752,39,rows==6?38:44,26,app_settings_home_goal_minutes()*60);
+            label(fb,626,992,22,"下划线 · 已达标",EPD_DRAW_ALIGN_RIGHT,0x60);
+        } else label(fb,500,810,25,"请先设置日期与时间",EPD_DRAW_ALIGN_CENTER,0x60);
+    }
     HOME_STAGE("calendar");
     ui_nav_draw(fb,0);
     HOME_STAGE("nav");
@@ -774,7 +806,7 @@ static void render(app_ctx_t *ctx,uint8_t *fb) {
     if(s_view==HOME_GOAL){s_widget_trail.valid=s_time_trail.valid=false;}
     s_widget_phase=s_time_phase=clock_phase_now(&s_date);
     if(s_view==HOME_ROOT)render_root(fb);else if(s_view==HOME_GOAL)render_goal(fb);else if(s_view==HOME_TIME)render_time(fb);else render_components(fb);
-    if(s_press_pending && !continue_card_pressed())ui_draw_selected_round_rect(fb,s_pressed,s_pressed.width==60?30:s_pressed.width==64?32:s_pressed.width==86?43:s_pressed.height==76?38:20);
+    if(s_press_pending && !continue_card_pressed())ui_draw_selected_round_rect(fb,s_pressed,s_pressed.width==60?30:s_pressed.width==64||s_pressed.height==64?32:s_pressed.width==86?43:s_pressed.height==76?38:20);
     if(s_view!=HOME_ROOT)ui_nav_draw(fb,0);
 }
 static enum EpdDrawError present_clock_area(app_ctx_t *ctx,EpdRect area) {
@@ -993,7 +1025,7 @@ static bool hit(EpdRect r,int x,int y) {return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<
 static EpdRect control(int x,int y) {
     if(s_view==HOME_ROOT) {
         if(featured()->path[0] && hit(continue_card_hit_rect(),x,y))return continue_card_rect();
-        if(hit((EpdRect){510,88,60,60},x,y))return(EpdRect){510,88,60,60};
+        if(hit((EpdRect){164,86,412,64},x,y))return(EpdRect){164,86,412,64};
     }else if(hit((EpdRect){36,78,60,60},x,y))return(EpdRect){0}; // 共享圆圈反馈负责题头返回，避免再叠错位框。/ Shared circle feedback owns header backs; do not add a shifted frame.
     if(s_view==HOME_COMPONENT){
         if(hit((EpdRect){36,472,64,64},x,y))return(EpdRect){36,472,64,64};
@@ -1072,7 +1104,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
         if(old!=s_goal_draft){s_area=(EpdRect){36,198,612,830};return APP_REDRAW_AREA;}
     }else {
         int tab=ui_nav_hit(x,y);if(tab>=0){ui_nav_request(ctx,tab);return APP_REDRAW_NONE;}
-        if(hit((EpdRect){24,640,320,365},x,y)){
+        if(hit((EpdRect){28,590,312,444},x,y)){
             extern const app_desc_t app_anki;
 #if KIIKO_BOARD_METALIO47
             (void)metalio_haptic_click();
@@ -1080,7 +1112,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
             ctx->request_app = &app_anki;
             return APP_REDRAW_NONE;
         }
-        if(hit((EpdRect){354,640,294,365},x,y)||hit((EpdRect){510,88,60,60},x,y)) {
+        if(hit((EpdRect){348,590,312,444},x,y)||hit((EpdRect){164,82,412,72},x,y)) {
             refresh_days();s_goal_draft=app_settings_home_goal_minutes();s_view=HOME_GOAL;s_save_error=false;return APP_REDRAW_PAGE;
         }
         if(hit(continue_card_hit_rect(),x,y)) {

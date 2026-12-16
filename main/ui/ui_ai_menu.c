@@ -11,9 +11,10 @@
 #include <string.h>
 // 图标、下方标签和选中点共用横向节拍；列间空隙不可误触。
 // Icons,labels and selection dots share a horizontal rhythm; inter-column gaps remain inert.
+#define UI_AI_GLASS_COUNT 5
 EpdRect ui_ai_menu_option(const ui_ai_menu_t *m,int option){
-    int left=m->rect.x+16+option*(m->rect.width-32)/APP_AI_ACTION_COUNT;
-    int right=m->rect.x+16+(option+1)*(m->rect.width-32)/APP_AI_ACTION_COUNT;
+    int left=m->rect.x+16+option*(m->rect.width-32)/UI_AI_GLASS_COUNT;
+    int right=m->rect.x+16+(option+1)*(m->rect.width-32)/UI_AI_GLASS_COUNT;
     return (EpdRect){left+4,m->rect.y+58,right-left-8,138};
 }
 static void readable_circle(uint8_t *fb,int cx,int cy){
@@ -28,7 +29,7 @@ static void readable_circle(uint8_t *fb,int cx,int cy){
     epd_draw_circle(cx,cy,radius-1,0xf0,fb);
 }
 static int hit(const ui_ai_menu_t*m,int x,int y){
-    for(int i=0;i<APP_AI_ACTION_COUNT;++i)if(ui_rect_hit(ui_ai_menu_option(m,i),x,y))return i;
+    for(int i=0;i<UI_AI_GLASS_COUNT;++i)if(ui_rect_hit(ui_ai_menu_option(m,i),x,y))return i;
     return -1;
 }
 void ui_ai_menu_end(ui_ai_menu_t *m){heap_caps_free(m->underlay);memset(m,0,sizeof(*m));}
@@ -60,7 +61,7 @@ bool ui_ai_menu_begin(ui_ai_menu_t *m,uint8_t *fb,app_ai_action_t selected,bool 
     ui_text_fixed_vc(fb,r.x+r.width/2,r.y+32,28,"AI 快捷键",EPD_DRAW_ALIGN_CENTER,false);
     static const char*labels[]={"全刷一次","书签开关","前光开关","返回首页","不设功能"};
     static const ui_icon_t icons[]={UI_ICON_REFRESH_CW,UI_ICON_BOOKMARK,UI_ICON_LIGHTBULB,UI_ICON_HOUSE,UI_ICON_X};
-    for(int i=0;i<APP_AI_ACTION_COUNT;++i){
+    for(int i=0;i<UI_AI_GLASS_COUNT;++i){
         EpdRect option=ui_ai_menu_option(m,i);int cx=option.x+option.width/2,cy=r.y+106;
         readable_circle(fb,cx,cy);
         ui_draw_icon(fb,cx,cy,36,icons[i],UI_GRAY_BLACK);

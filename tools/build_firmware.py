@@ -66,6 +66,8 @@ def export(build, output, board):
     if identity['size'] > entries['ota_0'][3] or identity['size'] > entries['ota_1'][3]:
         raise ValueError('Application does not fit both OTA slots')
     output.mkdir(parents=True, exist_ok=True)
+    for stale in output.glob(f'kiikoread-{board}-*.bin'):
+        stale.unlink()
     # 从本次SDK构建结果读取地址，S31的bootloader起点与S3不同。
     # Read this build's SDK flash plan: S31 and S3 have different bootloader offsets.
     plan = json.loads((build / 'flasher_args.json').read_text(encoding='utf-8'))

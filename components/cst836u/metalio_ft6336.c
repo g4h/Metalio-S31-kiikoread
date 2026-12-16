@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include <stdlib.h>
 #include <string.h>
 struct cst836u_dev_t {
@@ -52,6 +53,7 @@ static bool extract_lift_tap(const uint8_t *raw, size_t size, cst836u_touch_t *o
 }
 static void feed(void *arg) {
     cst836u_handle_t h=arg;
+    int64_t last_touch_us = esp_timer_get_time();
     for (;;) {
         cst836u_touch_t t={0}, lift_tap={0};
         bool captured_lift=false;
@@ -84,11 +86,13 @@ static void feed(void *arg) {
             unsigned rx=((lift_tap.raw[3]&15)<<8)|lift_tap.raw[4], ry=((lift_tap.raw[5]&15)<<8)|lift_tap.raw[6];
             ESP_LOGI("metalio_touch","lift-tap raw=(%u,%u) screen=(%u,%u)",rx,ry,lift_tap.x,lift_tap.y);
         }
-        // 原厂irq+feed：空闲20ms兜底防漏边沿，按住/INT低/读取失败10ms续采；深睡才无限等待。
-        // Vendor irq+feed: 20ms idle fallback so missed edges cannot stall input; 10ms on contact/low-IRQ/error; infinite only in deep sleep.
+        if (t.touched || captured_lift || err != ESP_OK) last_touch_us = esp_timer_get_time();
+        // 原厂irq+feed：空闲20ms兜底防漏边沿，静止超2s且IRQ可用放宽到200ms；按住/INT低/读取失败10ms续采；深睡才无限等待。
+        // Vendor irq+feed: 20ms idle fallback, relaxing to 200ms after 2s idle with IRQ active; 10ms on contact/low-IRQ/error; infinite only in deep sleep.
         bool retry=normal && (t.touched || err!=ESP_OK || !h->irq_ready ||
                     gpio_get_level(h->cfg.int_gpio)==0);
-        ulTaskNotifyTake(pdTRUE,!normal ? portMAX_DELAY : pdMS_TO_TICKS(retry ? 10 : 20));
+        bool idle = normal && !retry && h->irq_ready && (esp_timer_get_time() - last_touch_us >= INT64_C(2000000));
+        ulTaskNotifyTake(pdTRUE,!normal ? portMAX_DELAY : pdMS_TO_TICKS(retry ? 10 : (idle ? 200 : 20)));
     }
 }
 esp_err_t cst836u_init(i2c_master_bus_handle_t bus,const cst836u_config_t *cfg,cst836u_handle_t *out) {

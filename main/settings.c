@@ -153,6 +153,9 @@ static bool s_reader_vertical_turn;
 static bool s_ble_turner;
 #if KIIKO_BOARD_METALIO47
 static app_ai_action_t s_ai_short=APP_AI_REFRESH;
+static app_ai_long_action_t s_ai_long=APP_AI_LONG_MENU;
+static app_power_short_action_t s_power_short=APP_PWR_SHORT_LOCK;
+static app_power_long_action_t s_power_long=APP_PWR_LONG_MENU;
 #endif
 static bool s_shelf_recent_sort;
 // 书内自带字体默认开启：多数带字体的书排版就是靠它才对得上版。
@@ -167,7 +170,7 @@ static uint8_t s_book_tracking = -APP_BOOK_TRACK_MIN, s_book_reading_line, s_boo
 static uint8_t s_book_indent = 2;
 static uint8_t s_book_indent_adjust = 20;
 static uint8_t s_auto_lock_minutes;
-static uint8_t s_shelf_style = 6;
+static uint8_t s_shelf_style = 7;
 static char s_books_dir[MEDIA_DIR_MAX] = "/sdcard/books";
 static char s_fonts_dir[MEDIA_DIR_MAX] = "/sdcard/fonts";
 static void nvs_put_u8(const char* key, uint8_t value);
@@ -214,7 +217,7 @@ void app_settings_init(void) {
     // Use current defaults on missing/failed reads, then apply valid saved preferences.
     s_home_full_refresh = true;
     s_home_component = APP_HOME_MOON;
-    s_shelf_style = 6;
+    s_shelf_style = 7;
     esp_err_t err = nvs_flash_init();
     // 设置分区异常时保留原数据供恢复，绝不因空间不足自动擦除用户资料。
     // Preserve settings on NVS errors; a full partition must never silently erase profile data.
@@ -366,8 +369,11 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_HIDE_IMAGES, &hide_images) == ESP_OK) s_reader_hide_images = hide_images == 1;
     if (nvs_get_u8(h, NVS_KEY_BLE_TURNER, &ble_turner) == ESP_OK) s_ble_turner = ble_turner == 1;
 #if KIIKO_BOARD_METALIO47
-    uint8_t ai_short=APP_AI_REFRESH;
+    uint8_t ai_short=APP_AI_REFRESH, ai_long=APP_AI_LONG_MENU, pwr_short=APP_PWR_SHORT_LOCK, pwr_long=APP_PWR_LONG_MENU;
     s_ai_short=nvs_get_u8(h,"ai_short",&ai_short)==ESP_OK&&ai_short<APP_AI_ACTION_COUNT?(app_ai_action_t)ai_short:APP_AI_REFRESH;
+    s_ai_long=nvs_get_u8(h,"ai_long",&ai_long)==ESP_OK&&ai_long<APP_AI_LONG_COUNT?(app_ai_long_action_t)ai_long:APP_AI_LONG_MENU;
+    s_power_short=nvs_get_u8(h,"pwr_short",&pwr_short)==ESP_OK&&pwr_short<APP_PWR_SHORT_COUNT?(app_power_short_action_t)pwr_short:APP_PWR_SHORT_LOCK;
+    s_power_long=nvs_get_u8(h,"pwr_long",&pwr_long)==ESP_OK&&pwr_long<APP_PWR_LONG_COUNT?(app_power_long_action_t)pwr_long:APP_PWR_LONG_MENU;
 #endif
     if (nvs_get_u8(h, NVS_KEY_SHELF_RECENT, &recent_sort) == ESP_OK) s_shelf_recent_sort = recent_sort == 1;
     if (nvs_get_u8(h, NVS_KEY_BOOK_FONTS, &book_fonts) == ESP_OK) s_book_fonts = book_fonts == 1;
@@ -398,12 +404,12 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_BOOK_PARA, &para) == ESP_OK && app_settings_book_paragraph_value(app_settings_book_paragraph_level(para)) == para) s_book_para = para;
     if (nvs_get_u8(h, NVS_KEY_BOOK_MARGIN, &margin) == ESP_OK && margin <= 60)
         s_book_margin = margin > 48 ? 48 : margin;
-    uint8_t shelf_style = 6;
+    uint8_t shelf_style = 7;
     const bool saved_shelf = nvs_get_u8(h, NVS_KEY_SHELF_STYLE, &shelf_style) == ESP_OK && shelf_style >= 1 && shelf_style <= 7;
-    if (saved_shelf) s_shelf_style = shelf_style == 3 || shelf_style == 4 ? 2 : shelf_style;
+    if (saved_shelf) s_shelf_style = (shelf_style == 2 || shelf_style == 3 || shelf_style == 4) ? 7 : shelf_style;
     uint8_t shelf_v22 = 0;
     bool migrate_shelf = nvs_get_u8(h, NVS_KEY_SHELF_V22, &shelf_v22) != ESP_OK || shelf_v22 != 1;
-    bool retired_shelf = saved_shelf && (shelf_style == 3 || shelf_style == 4);
+    bool retired_shelf = saved_shelf && (shelf_style == 2 || shelf_style == 3 || shelf_style == 4);
     // 固定媒体根目录；忽略旧版自定义目录键。/ Fixed media roots ignore retired custom-directory keys.
     nvs_close(h);
     if ((migrate_shelf || retired_shelf) && nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
@@ -789,15 +795,47 @@ void app_settings_set_book_vertical(bool on) {
     nvs_put_u8(NVS_KEY_BOOK_VERTICAL, on ? 1 : 0);
 }
 #if KIIKO_BOARD_METALIO47
+static esp_err_t nvs_commit_u8(const char *key, uint8_t value, uint8_t *slot) {
+    if (*slot == value) return ESP_OK;
+    nvs_handle_t h; esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(h, key, value);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err == ESP_OK) *slot = value;
+    return err;
+}
 app_ai_action_t app_settings_ai_short(void){return s_ai_short;}
 esp_err_t app_settings_set_ai_short(app_ai_action_t action){
     if((unsigned)action>=APP_AI_ACTION_COUNT)return ESP_ERR_INVALID_ARG;
-    if(action==s_ai_short)return ESP_OK;
-    nvs_handle_t h;esp_err_t err=nvs_open(NVS_NS,NVS_READWRITE,&h);
-    if(err!=ESP_OK)return err;
-    err=nvs_set_u8(h,"ai_short",(uint8_t)action);
-    if(err==ESP_OK)err=nvs_commit(h);
-    nvs_close(h);if(err==ESP_OK)s_ai_short=action;return err;
+    uint8_t v = (uint8_t)s_ai_short;
+    esp_err_t err = nvs_commit_u8("ai_short", (uint8_t)action, &v);
+    if (err == ESP_OK) s_ai_short = (app_ai_action_t)v;
+    return err;
+}
+app_ai_long_action_t app_settings_ai_long(void){return s_ai_long;}
+esp_err_t app_settings_set_ai_long(app_ai_long_action_t action){
+    if((unsigned)action>=APP_AI_LONG_COUNT)return ESP_ERR_INVALID_ARG;
+    uint8_t v = (uint8_t)s_ai_long;
+    esp_err_t err = nvs_commit_u8("ai_long", (uint8_t)action, &v);
+    if (err == ESP_OK) s_ai_long = (app_ai_long_action_t)v;
+    return err;
+}
+app_power_short_action_t app_settings_power_short(void){return s_power_short;}
+esp_err_t app_settings_set_power_short(app_power_short_action_t action){
+    if((unsigned)action>=APP_PWR_SHORT_COUNT)return ESP_ERR_INVALID_ARG;
+    uint8_t v = (uint8_t)s_power_short;
+    esp_err_t err = nvs_commit_u8("pwr_short", (uint8_t)action, &v);
+    if (err == ESP_OK) s_power_short = (app_power_short_action_t)v;
+    return err;
+}
+app_power_long_action_t app_settings_power_long(void){return s_power_long;}
+esp_err_t app_settings_set_power_long(app_power_long_action_t action){
+    if((unsigned)action>=APP_PWR_LONG_COUNT)return ESP_ERR_INVALID_ARG;
+    uint8_t v = (uint8_t)s_power_long;
+    esp_err_t err = nvs_commit_u8("pwr_long", (uint8_t)action, &v);
+    if (err == ESP_OK) s_power_long = (app_power_long_action_t)v;
+    return err;
 }
 #endif
 bool app_settings_ble_turner(void) { return s_ble_turner; }
@@ -943,7 +981,7 @@ void app_settings_set_book_paragraph_spacing(uint8_t percent) {
 uint8_t app_settings_shelf_style(void) { return s_shelf_style; }
 void app_settings_set_shelf_style(uint8_t style) {
     if (style < 1 || style > 7) return;
-    if (style == 3 || style == 4) style = 2;
+    if (style == 2 || style == 3 || style == 4) style = 7;
     if (s_shelf_style == style) return;
     s_shelf_style = style;
     nvs_put_u8(NVS_KEY_SHELF_STYLE, style);

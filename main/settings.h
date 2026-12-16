@@ -25,10 +25,58 @@ typedef enum {
 void app_settings_init(void);
 app_sleep_mode_t app_settings_sleep_mode(void);
 #if KIIKO_BOARD_METALIO47
-typedef enum {APP_AI_REFRESH,APP_AI_BOOKMARK,APP_AI_FRONTLIGHT,APP_AI_HOME,APP_AI_NONE,APP_AI_ACTION_COUNT} app_ai_action_t;
+typedef enum {
+    APP_AI_REFRESH = 0,
+    APP_AI_BOOKMARK,
+    APP_AI_FRONTLIGHT,
+    APP_AI_HOME,
+    APP_AI_NONE,
+    APP_AI_ANKI,
+    APP_AI_SHELF,
+    APP_AI_LOCK,
+    APP_AI_NEXT_PAGE,
+    APP_AI_PREV_PAGE,
+    APP_AI_ACTION_COUNT
+} app_ai_action_t;
+typedef enum {
+    APP_AI_LONG_MENU = 0,
+    APP_AI_LONG_REFRESH,
+    APP_AI_LONG_FRONTLIGHT,
+    APP_AI_LONG_HOME,
+    APP_AI_LONG_ANKI,
+    APP_AI_LONG_SHELF,
+    APP_AI_LONG_LOCK,
+    APP_AI_LONG_NONE,
+    APP_AI_LONG_COUNT
+} app_ai_long_action_t;
+typedef enum {
+    APP_PWR_SHORT_LOCK = 0,
+    APP_PWR_SHORT_FRONTLIGHT,
+    APP_PWR_SHORT_REFRESH,
+    APP_PWR_SHORT_HOME,
+    APP_PWR_SHORT_ANKI,
+    APP_PWR_SHORT_NEXT_PAGE,
+    APP_PWR_SHORT_PREV_PAGE,
+    APP_PWR_SHORT_NONE,
+    APP_PWR_SHORT_COUNT
+} app_power_short_action_t;
+typedef enum {
+    APP_PWR_LONG_MENU = 0,
+    APP_PWR_LONG_POWEROFF,
+    APP_PWR_LONG_LOCK,
+    APP_PWR_LONG_FRONTLIGHT,
+    APP_PWR_LONG_NONE,
+    APP_PWR_LONG_COUNT
+} app_power_long_action_t;
 /// AI键短按独立保存在S31设置；仅成功提交才改变当前映射。/ Persist S31 AI taps, changing the live mapping only after a successful commit.
 app_ai_action_t app_settings_ai_short(void);
 esp_err_t app_settings_set_ai_short(app_ai_action_t action);
+app_ai_long_action_t app_settings_ai_long(void);
+esp_err_t app_settings_set_ai_long(app_ai_long_action_t action);
+app_power_short_action_t app_settings_power_short(void);
+esp_err_t app_settings_set_power_short(app_power_short_action_t action);
+app_power_long_action_t app_settings_power_long(void);
+esp_err_t app_settings_set_power_long(app_power_long_action_t action);
 #else
 #endif
 void app_settings_set_sleep_mode(app_sleep_mode_t mode);

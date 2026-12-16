@@ -1,12 +1,15 @@
-# kiikoread · Metalio S31
+# Anki&Read · Metalio S31
 
-Publicly available kiikoread firmware sources adapted for **Metalio E-INK4 Plus / ESP32-S31**, specifically **V1.5, 34-pin E0470A14-AF** hardware. This is an independent adaptation, not an official Metalio release.
+Custom reading and offline flashcard firmware adapted from open-source kiikoread for **Metalio E-INK4 Plus / ESP32-S31** (**V1.5, 34-pin E0470A14-AF** hardware). Keeps the internal `Kiikoread_Metalio_S31` project identifier for direct TF-card OTA compatibility with existing kiikoread installations; not an official Metalio release.
 
 [简体中文](README.md) · [Web installer](https://kiikoread.com/?device=metalio#flash-action)
 
-## Fork Enhancements (v0.3.3-rc107-anki26)
+## Features & Enhancements (v1.0.2)
 
-Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
+Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, MOBI/AZW3 support, hardware BQ27220 fuel gauging, battery-life optimizations, and a Modern Card UI refresh:
+
+- **Modern Card UI Refresh**:
+  - Unified Home, Pure-Text Bookshelf, Anki, and Settings around crisp `16–24px` rounded 2px bordered cards, capsule status pills, and solid-black primary CTAs; pure-text bookshelf cards show format pills and progress bars while skipping slow cover wipes for fast opening.
 
 - **Offline Anki Flashcards (`app_anki`)**:
   - Home dashboard entry card and deck selector scanning `/sdcard/anki` & `/sdcard` with quick-resume and per-deck learned/due counters.
@@ -17,25 +20,26 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread`:
   - PC converter [tools/apkg_to_kiiko.py](tools/apkg_to_kiiko.py) converts `.apkg` decks + audio into `.kanki` files for TF card `/anki/` (see guide below; do not redistribute copyrighted `.apkg`/`.kanki` decks).
 - **MOBI / AZW3 / AZW Ebook Support**:
   - Added native DRM-free `.mobi`, `.azw3`, and `.azw` parsing integrated across bookshelf scanning, TOC navigation, cover extraction, File Manager opening, Wi-Fi transfer, and crash recovery.
-- **Accurate Battery Gauge, Lock Clock & Power Upgrades**:
-  - Rewrote battery percentage estimation for the 4.4V cell using an **IR-compensated OCV curve + coulomb counting**, NVS persistence across reboots, full-charge capacity (FCC) self-learning, and monotonic rate-limited SOC updates to prevent voltage bounce.
-  - Optional **Landscape Clock Lock Screen** (default off) with `MODE_DU` per-minute partial updates (`MODE_GL16` settle every 30 min), Chinese weekdays, live battery indicator, and lifetime total reading time; also enlarged reading-time typography on the home dashboard and fixed minute-tick clock overwrites over the Anki entry card.
-  - Four shutdown choices in Device Settings (`Immediate / Light 10m / Light 30m / Never`) and updated auto-lock options (`1m / 10m / 30m / Off`).
-- **Touch Responsiveness, Reader & Fast Pure-Text Bookshelf**:
-  - Improved FT6336U touch responsiveness with `Lift Up` brief-tap capture, `20ms` idle fallback polling, shared-I2C glitch holdover, full reader-margin tap coverage, and short-drag tap tolerance.
-  - 0ms center single-tap fullscreen toggle on text pages (keeping double-tap zoom on image pages), vertical swipe page turning in all tap modes, compact `%u/%u · %u%%` reader footer, and reading-line format restore.
-  - Streamlined main Settings page (10 high-frequency rows on main page; remaining 12 low-frequency/maintenance options grouped under **Advanced & Maintenance**).
-  - **Pure-Text Bookshelf**: Added under **Settings → Bookshelf Style** using the 3×3 (9 books/page) dark-rail grid with crisp white text cards (`30px` title, `21px` author & progress), skipping slow graphical cover wipes and scanning immediately on entry when SD is ready.
+- **Hardware BQ27220 Gauge, Lock Clock & Battery-Life Optimizations**:
+  - Switched battery percentage estimation to the hardware **TI BQ27220 CEDV** gauge (configured for the 4.4V / 2000mAh cell), improving low-battery (< 20%) accuracy and eliminating sudden drops.
+  - Enabled **ESP-IDF DFS (`40–320 MHz`)**, relaxed idle touch/PMU/SD polling, and auto-switched lock-screen clock updates to every 5 minutes during `00:00–07:00` or after 30 minutes of standby.
+  - Optional **Landscape Clock Lock Screen** (default off) with Chinese weekdays, live battery indicator, and lifetime total reading time; also enlarged reading-time typography on the home dashboard.
+  - Four shutdown choices (`Immediate / Light 10m / Light 30m / Never`) and updated auto-lock options (`1m / 10m / 30m / Off`).
+- **Key Bindings, Categorized Settings & Pure-Text Bookshelf**:
+  - **Power / AI Key Customization**: Popup list picker in Settings (supporting short-press page turn) and fixed lock-wake key reliability.
+  - **6-Category Settings Menu**: Reorganized Settings into 6 submenu categories across two groups, and removed online OTA.
+  - Improved FT6336U touch responsiveness (`Lift Up` capture, idle fallback polling, shared-I2C glitch holdover, full reader-margin tap coverage, and short-drag tap tolerance).
+  - **Pure-Text Bookshelf (Default)**: Uses the 3×3 grid with crisp white text cards, format badges, and progress bars while skipping slow graphical cover wipes.
 
 ### TF Card Update Guide (Recommended)
 
 > **Prerequisite**: Your device must already have a compatible **kiikoread Metalio S31 base** installed. If you are still on stock vendor firmware, install kiikoread first via the [official web installer](https://kiikoread.com/?device=metalio#flash-action) or a full 4-file serial flash — **never flash a single application `.bin` to `0x0`**.
 
-1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-0.3.3-rc107-anki26.bin` to `Metalio-S31-update.bin`).
+1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-1.0.2.bin` to `Metalio-S31-update.bin`; for first-time flashing from stock vendor firmware, use `anki-read-metalio47-1.0.2-merged-0x0.bin` at `0x0`).
 2. **Copy to TF card root**: Place `Metalio-S31-update.bin` in the root directory of your TF card (`/sdcard/Metalio-S31-update.bin`, not inside a subfolder).
 3. **Insert TF card**: Ensure sufficient battery (> 30% recommended) and insert the TF card into the device.
 4. **Open System Update**: On the device, go to **Settings → System Update → TF Card Update** (tap **Re-check TF card** if not detected immediately).
-5. **Confirm install**: Once the target version (e.g. `0.3.3-rc107-anki26`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
+5. **Confirm install**: Once the target version (e.g. `1.0.2`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
 6. **Wait for reboot**: Flashing takes a short while — **do not power off or remove the TF card** during flashing. The device reboots automatically into the updated OTA slot while preserving books, fonts, Anki progress (`.kprog`), and settings.
 
 ### Creating & Installing Anki Decks (.kanki)
