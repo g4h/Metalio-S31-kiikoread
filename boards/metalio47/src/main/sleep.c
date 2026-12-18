@@ -545,7 +545,7 @@ static bool lock_clock_present_delta(EpdiyHighlevelState *hl) {
         ? update_display_area_full_with(hl, &E0470_WAVEFORM, MODE_GL16, dirty)
         : update_display_area_diff_with(hl, &E0470_FOLLOW_WAVEFORM, MODE_DU, dirty);
     guard_draw_result(hl, err);
-    if (err == EPD_DRAW_SUCCESS && read_pico_rails_on()) {
+    if (err == EPD_DRAW_SUCCESS) {
         s_lock_clock_minute = min_val;
         s_lock_clock_day = day_val;
         s_lock_clock_bat = bat;
@@ -679,15 +679,22 @@ static void lock_hint_service(void) {
     if(s_lock_hint.until && now>=s_lock_hint.until)lock_hint_finish(true);
 }
 
+static int64_t s_lock_clock_retry_us;
 static void lock_clock_service(void) {
     if (s_lock_hint.pending_at || s_lock_hint.until || !lock_clock_active()) return;
+    int64_t now = esp_timer_get_time();
+    if (s_lock_clock_retry_us && now < s_lock_clock_retry_us) return;
     struct tm tm_now = {0};
     int64_t min_val = -1;
-    if (!lock_clock_local_tm(&tm_now, &min_val, NULL) || !lock_clock_refresh_due(min_val, &tm_now)) return;
+    if (!lock_clock_local_tm(&tm_now, &min_val, NULL) || !lock_clock_refresh_due(min_val, &tm_now)) {
+        s_lock_clock_retry_us = 0;
+        return;
+    }
     if (read_pico_pmu_ready()) (void)read_pico_pmu_poll();
     epd_poweron();
-    (void)lock_clock_present_delta(s_lock_clock_hl);
+    bool ok = lock_clock_present_delta(s_lock_clock_hl);
     epd_poweroff();
+    s_lock_clock_retry_us = ok ? 0 : esp_timer_get_time() + INT64_C(2000000);
 }
 
 static void lock_hint_begin(EpdiyHighlevelState *hl) {
@@ -960,6 +967,7 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
                         epd_poweroff();
                         vTaskDelay(pdMS_TO_TICKS(120));
                         epd_lcd_deinit();
+                        if (touch) (void)cst836u_set_mode(touch, CST836U_MODE_DEEPSLEEP);
                     }
                     metalio_prepare_light_sleep_pins();
                     esp_err_t kw_err = metalio_prepare_key_wake();
@@ -1332,6 +1340,7 @@ void enter_lock_and_sleep(
     lock_hint_end();
     s_lock_clock_hl=NULL;
     s_lock_clock_entered_us=0;
+    s_lock_clock_retry_us=0;
     s_lock_sleep_touch=NULL;
     s_lock_deep_ready=false;s_lock_frame_cached=false;
     pico_boot_clear_resume();
@@ -1374,6 +1383,7 @@ void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h
         lock_hint_end();
         s_lock_clock_hl=NULL;
         s_lock_clock_entered_us=0;
+        s_lock_clock_retry_us=0;
         (void)app_lock_resume_frame(NULL);
         // 异常启动不自动续读，但真实解锁后可以消费已保留的锁定标记。
         // Abnormal startup cannot resume books, but verified unlock can consume the retained lock marker.
@@ -1401,6 +1411,7 @@ void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h
     lock_hint_end();
     s_lock_clock_hl=NULL;
     s_lock_clock_entered_us=0;
+    s_lock_clock_retry_us=0;
     (void)app_lock_resume_frame(NULL);
     app_font_end_lock(&saved);
     if(pico_boot_lock_pending() && !pico_boot_has_resume())pico_boot_clear_resume();

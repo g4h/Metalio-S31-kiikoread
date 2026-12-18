@@ -184,8 +184,10 @@ static esp_err_t charger_init(void) {
 #define METALIO_BAT_FCC_MIN_MAH     1200u
 #define METALIO_BAT_FCC_MAX_MAH     2400u
 #define METALIO_BAT_FULL_CONFIRM_MV 4300u
-#define METALIO_BAT_FULL_EXIT_MV    4260u
+#define METALIO_BAT_FULL_TERM_MV    4180u
+#define METALIO_BAT_FULL_EXIT_MV    4140u
 #define METALIO_BAT_FULL_HOLD_US    INT64_C(30000000)
+#define METALIO_BAT_FULL_TERM_US    INT64_C(15000000)
 #define METALIO_BAT_STEP_US         INT64_C(15000000)
 #define METALIO_BAT_NVS_MAGIC       UINT32_C(0x4D474132)
 
@@ -282,7 +284,8 @@ static void metalio_gauge_nvs_save(bool force, int64_t now) {
 }
 
 static int metalio_gauge_update(unsigned mv, bool current_ok, int current_ma,
-                                bool raw_charging, bool discharging, int64_t now) {
+                                bool raw_charging, bool discharging,
+                                bool vbus_present, bool charger_term_full, int64_t now) {
     int ir_mv = current_ok ? ((current_ma * METALIO_BAT_RINT_MOHM) / 1000) : 0;
     int v_ocv = (int)mv - ir_mv;
     if (v_ocv < 2500) v_ocv = 2500;
@@ -353,9 +356,12 @@ static int metalio_gauge_update(unsigned mv, bool current_ok, int current_ma,
     }
 
     if (elapsed > INT64_C(70000000)) s_gauge.full_above_since_us = 0;
-    if (mv >= METALIO_BAT_FULL_CONFIRM_MV) {
+    const bool high_v_full = (mv >= METALIO_BAT_FULL_CONFIRM_MV);
+    const bool term_v_full = charger_term_full && (mv >= METALIO_BAT_FULL_TERM_MV);
+    if (high_v_full || term_v_full) {
         if (s_gauge.full_above_since_us == 0) s_gauge.full_above_since_us = now;
-        if (now - s_gauge.full_above_since_us >= METALIO_BAT_FULL_HOLD_US) {
+        const int64_t hold_us = term_v_full ? METALIO_BAT_FULL_TERM_US : METALIO_BAT_FULL_HOLD_US;
+        if (now - s_gauge.full_above_since_us >= hold_us) {
             bool newly_full = !s_gauge.full_confirmed;
             s_gauge.full_confirmed = true;
             s_gauge.rem_mas = fcc_mas;
@@ -368,7 +374,11 @@ static int metalio_gauge_update(unsigned mv, bool current_ok, int current_ma,
     } else {
         s_gauge.full_above_since_us = 0;
     }
-    if (mv < METALIO_BAT_FULL_EXIT_MV && v_ocv < 4250) s_gauge.full_confirmed = false;
+    if (!high_v_full && !term_v_full && (discharging || !vbus_present) &&
+        (s_gauge.rem_mas <= (fcc_mas * 990LL) / 1000LL ||
+         (mv < METALIO_BAT_FULL_EXIT_MV && v_ocv < 4130))) {
+        s_gauge.full_confirmed = false;
+    }
 
     if (s_gauge.learn_active && !raw_charging && v_ocv <= 3516) {
         int64_t est_mah = (s_gauge.learn_discharged_mas * 1000LL) / (900LL * 3600LL);
@@ -416,7 +426,8 @@ static int metalio_gauge_update(unsigned mv, bool current_ok, int current_ma,
             }
         }
     }
-    metalio_gauge_nvs_save(false, now);
+    const bool reached_100 = (s_gauge.shown_pct == 100 && s_gauge.last_saved_pct < 100);
+    metalio_gauge_nvs_save(reached_100, now);
     return s_gauge.shown_pct;
 }
 
@@ -454,11 +465,20 @@ static void battery(void) {
     if(known)charge_valid_at=now;
     else charging=was_charging&&charge_valid_at&&now-charge_valid_at<6000000;
 
+    const unsigned vbus_src = charger_ok ? (unsigned)(charger & 7u) : 0u;
+    const unsigned chg_stat = charger_ok ? (unsigned)((charger >> 3) & 3u) : 0u;
+    const bool vbus_present = charger_ok && !disabled && vbus_src != 0u && vbus_src != 7u;
+    const bool zero_current_done = chg_stat == 0u && current_ok &&
+        current_ma >= -5 && current_ma <= 5 &&
+        (s_gauge.charge_dir > 0 || s_gauge.shown_pct >= 95);
+    const bool charger_term_full = vbus_present && (chg_stat == 3u || zero_current_done);
+
     int pct = -1;
     if (mv_ok) {
         const bool raw_charging = current_ok ? (current_ma > 5) : charging;
         const bool discharging = current_ok ? (current_ma < -5) : !charging;
-        pct = metalio_gauge_update(mv, current_ok, current_ma, raw_charging, discharging, now);
+        pct = metalio_gauge_update(mv, current_ok, current_ma, raw_charging, discharging,
+                                   vbus_present, charger_term_full, now);
         state.battery_mv = (uint16_t)mv;
         state.soc_permille = (uint16_t)(pct * 10);
         state.flags |= PMU_STATUS_BATTERY_VALID;

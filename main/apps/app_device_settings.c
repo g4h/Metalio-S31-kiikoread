@@ -1666,28 +1666,6 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
         settings_navigation(fb);
         return;
     }
-    const int profile_y=180-s_main_scroll, profile_h=settings_profile_height();
-    if (profile_y+profile_h>160) {
-        settings_card(fb,(EpdRect){36,profile_y,612,profile_h},24,UI_GRAY_WHITE,0x70);
-        int avatar_y=profile_y+(profile_h-82)/2;
-        bool avatar_ok=s_avatar_ready;
-        if (avatar_ok) ui_wallpaper_draw_avatar(fb,s_avatar_pixels,(EpdRect){57,avatar_y,82,82},20);
-#if KIIKO_BOARD_METALIO47
-        if (app_settings_main_fast_refresh() && avatar_ok) ui_image_bw_rect(fb,(EpdRect){57,avatar_y,82,82});
-#endif
-        if (!avatar_ok) {
-            ui_fill_round_rect(fb,(EpdRect){57,avatar_y,82,82},20,0x30);
-            ui_text_fixed_vc(fb,98,avatar_y+41,49,"A",EPD_DRAW_ALIGN_CENTER,true);
-        }
-        char name[64];snprintf(name,sizeof(name),"%s",app_settings_device_name());
-        int width=588-ui_text_fixed_width_px(ui_text_effective_px(20),"编辑")-188;
-        while (name[0] && ui_text_fixed_width_px(ui_text_effective_px(32),name)>width) {
-            size_t n=strlen(name)-1;while(n&&((unsigned char)name[n]&0xc0)==0x80)--n;name[n]=0;
-        }
-        ui_text_vc(fb,164,profile_y+53,32,name,EPD_DRAW_ALIGN_LEFT,false);
-        ui_text_vc(fb,588,profile_y+53,20,"编辑",EPD_DRAW_ALIGN_RIGHT,false);
-        ui_draw_icon(fb,625,profile_y+profile_h/2,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
-    }
 #if KIIKO_BOARD_METALIO47
     if (s_page == SETTINGS_KEY_BINDINGS) {
         key_picker_spec_t ai_short = key_picker_spec(KEY_PICK_AI_SHORT);
@@ -1864,6 +1842,29 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
             ui_text_vc(fb, 612, 114, 20, s_notice, EPD_DRAW_ALIGN_RIGHT, false);
         }
         return;
+    }
+
+    const int profile_y=180-s_main_scroll, profile_h=settings_profile_height();
+    if (profile_y+profile_h>160) {
+        settings_card(fb,(EpdRect){36,profile_y,612,profile_h},24,UI_GRAY_WHITE,0x70);
+        int avatar_y=profile_y+(profile_h-82)/2;
+        bool avatar_ok=s_avatar_ready;
+        if (avatar_ok) ui_wallpaper_draw_avatar(fb,s_avatar_pixels,(EpdRect){57,avatar_y,82,82},20);
+#if KIIKO_BOARD_METALIO47
+        if (app_settings_main_fast_refresh() && avatar_ok) ui_image_bw_rect(fb,(EpdRect){57,avatar_y,82,82});
+#endif
+        if (!avatar_ok) {
+            ui_fill_round_rect(fb,(EpdRect){57,avatar_y,82,82},20,0x30);
+            ui_text_fixed_vc(fb,98,avatar_y+41,49,"A",EPD_DRAW_ALIGN_CENTER,true);
+        }
+        char name[64];snprintf(name,sizeof(name),"%s",app_settings_device_name());
+        int width=588-ui_text_fixed_width_px(ui_text_effective_px(20),"编辑")-188;
+        while (name[0] && ui_text_fixed_width_px(ui_text_effective_px(32),name)>width) {
+            size_t n=strlen(name)-1;while(n&&((unsigned char)name[n]&0xc0)==0x80)--n;name[n]=0;
+        }
+        ui_text_vc(fb,164,profile_y+53,32,name,EPD_DRAW_ALIGN_LEFT,false);
+        ui_text_vc(fb,588,profile_y+53,20,"编辑",EPD_DRAW_ALIGN_RIGHT,false);
+        ui_draw_icon(fb,625,profile_y+profile_h/2,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
     }
 
     const char *cat1_labels[] = {"无线与按键", "显示与字体", "书架与锁屏"};
