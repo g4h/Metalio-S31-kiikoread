@@ -270,7 +270,7 @@ void app_main(void) {
     {
         esp_pm_config_t pm_cfg = {
             .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
-            .min_freq_mhz = CONFIG_XTAL_FREQ,
+            .min_freq_mhz = 53,
             .light_sleep_enable = false,
         };
         esp_err_t pm_err = esp_pm_configure(&pm_cfg);
