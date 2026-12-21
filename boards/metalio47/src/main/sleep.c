@@ -226,6 +226,7 @@ static int64_t s_lock_clock_minute = -1;
 static int64_t s_lock_clock_day = -1;
 static int s_lock_clock_bat = -2;
 static int64_t s_lock_clock_entered_us;
+static char s_lock_clock_digits[4] = {'-', '-', '-', '-'};
 
 static bool lock_clock_local_tm(struct tm *out, int64_t *minute_out, int64_t *day_out) {
     time_t now = time(NULL);
@@ -383,6 +384,22 @@ static void lock_clock_metrics(int *w_out, int *h_out, int *dw, int *dh, int *t,
     if (y0) *y0 = (lw >= 1000) ? 136 : (lh / 2 - d_h / 2 - 36);
 }
 
+static int lock_clock_digit_origin_x(int idx, int dw, int gap, int cw, int x0) {
+    switch (idx) {
+        case 0: return x0;
+        case 1: return x0 + dw + gap;
+        case 2: return x0 + 2 * (dw + gap) + cw + gap;
+        default: return x0 + 3 * (dw + gap) + cw + gap;
+    }
+}
+
+static EpdRect lock_clock_digit_rect(int idx) {
+    int lw, lh, dw, dh, t, gap, cw, x0, y0;
+    lock_clock_metrics(&lw, &lh, &dw, &dh, &t, &gap, &cw, &x0, &y0);
+    int lx = lock_clock_digit_origin_x(idx, dw, gap, cw, x0);
+    return lock_land_rect(lx - 8, y0 - 8, dw + 16, dh + 16);
+}
+
 static EpdRect lock_clock_time_rect(void) {
     int lw, lh, dw, dh, t, gap, cw, x0, y0;
     lock_clock_metrics(&lw, &lh, &dw, &dh, &t, &gap, &cw, &x0, &y0);
@@ -512,6 +529,14 @@ static bool draw_lock_clock_full(uint8_t *fb) {
     s_lock_clock_minute = valid ? min_val : -1;
     s_lock_clock_day = valid ? day_val : -1;
     s_lock_clock_bat = bat;
+    if (valid) {
+        s_lock_clock_digits[0] = (char)('0' + (tm_now.tm_hour / 10) % 10);
+        s_lock_clock_digits[1] = (char)('0' + (tm_now.tm_hour % 10));
+        s_lock_clock_digits[2] = (char)('0' + (tm_now.tm_min / 10) % 10);
+        s_lock_clock_digits[3] = (char)('0' + (tm_now.tm_min % 10));
+    } else {
+        memset(s_lock_clock_digits, '-', sizeof(s_lock_clock_digits));
+    }
     s_lock_clock_entered_us = esp_timer_get_time();
     return true;
 }
@@ -528,24 +553,59 @@ static bool lock_clock_present_delta(EpdiyHighlevelState *hl) {
     }
     uint8_t *fb = epd_hl_get_framebuffer(hl);
     if (!fb) return false;
-    draw_lock_clock_time(fb, true, tm_now.tm_hour, tm_now.tm_min);
-    EpdRect dirty = lock_clock_time_rect();
+    char next_d[4] = {
+        (char)('0' + (tm_now.tm_hour / 10) % 10),
+        (char)('0' + (tm_now.tm_hour % 10)),
+        (char)('0' + (tm_now.tm_min / 10) % 10),
+        (char)('0' + (tm_now.tm_min % 10)),
+    };
     bool day_changed = day_val != s_lock_clock_day;
+    bool settle = (tm_now.tm_min % 30 == 0) || day_changed;
+    bool digits_valid = (s_lock_clock_digits[0] >= '0' && s_lock_clock_digits[0] <= '9');
+    EpdRect dirty = {0};
+    bool has_dirty = false;
+    if (settle || !digits_valid) {
+        draw_lock_clock_time(fb, true, tm_now.tm_hour, tm_now.tm_min);
+        dirty = lock_clock_time_rect();
+        has_dirty = true;
+    } else {
+        int lw, lh, dw, dh, t, gap, cw, x0, y0;
+        lock_clock_metrics(&lw, &lh, &dw, &dh, &t, &gap, &cw, &x0, &y0);
+        for (int i = 0; i < 4; ++i) {
+            if (next_d[i] != s_lock_clock_digits[i]) {
+                EpdRect dr = lock_clock_digit_rect(i);
+                ui_fill_rect_fast(dr, UI_GRAY_WHITE, fb);
+                draw_clock_digit(fb, lock_clock_digit_origin_x(i, dw, gap, cw, x0), y0, dw, dh, t, next_d[i]);
+                dirty = has_dirty ? ui_rect_union(dirty, dr) : dr;
+                has_dirty = true;
+            }
+        }
+    }
     if (day_changed) {
         draw_lock_clock_date(fb, true, &tm_now);
-        dirty = ui_rect_union(dirty, lock_clock_date_rect());
+        EpdRect dr = lock_clock_date_rect();
+        dirty = has_dirty ? ui_rect_union(dirty, dr) : dr;
+        has_dirty = true;
     }
     int bat = pmu_battery_percent(read_pico_pmu_get());
     if (bat != s_lock_clock_bat) {
         draw_lock_clock_battery(fb, bat);
-        dirty = ui_rect_union(dirty, lock_clock_bat_rect());
+        EpdRect br = lock_clock_bat_rect();
+        dirty = has_dirty ? ui_rect_union(dirty, br) : br;
+        has_dirty = true;
     }
-    bool settle = (tm_now.tm_min % 30 == 0) || day_changed;
+    if (!has_dirty) {
+        s_lock_clock_minute = min_val;
+        s_lock_clock_day = day_val;
+        s_lock_clock_bat = bat;
+        return true;
+    }
     enum EpdDrawError err = settle
         ? update_display_area_full_with(hl, &E0470_WAVEFORM, MODE_GL16, dirty)
         : update_display_area_diff_with(hl, &E0470_FOLLOW_WAVEFORM, MODE_DU, dirty);
     guard_draw_result(hl, err);
     if (err == EPD_DRAW_SUCCESS) {
+        memcpy(s_lock_clock_digits, next_d, sizeof(s_lock_clock_digits));
         s_lock_clock_minute = min_val;
         s_lock_clock_day = day_val;
         s_lock_clock_bat = bat;
@@ -760,7 +820,7 @@ app_wake_source_t app_light_sleep_wait_timed(sc7a20h_handle_t acc,uint32_t timeo
                 off_retry_at=esp_timer_get_time()+INT64_C(30000000);
                 ESP_LOGW(TAG,"S31 lock power-off deferred: %s; retry_ms=30000",esp_err_to_name(err));
             }
-            if(!s_lock_io_pending && esp_timer_get_time()>=light_retry_at) {
+            if((!s_lock_io_pending || s_lock_io_failed) && esp_timer_get_time()>=light_retry_at) {
                 bool key=false;
                 int64_t wake_by=deadline;
                 if(off_at && s_lock_deep_ready && (!wake_by || off_retry_at<wake_by)) wake_by=off_retry_at;
@@ -850,19 +910,19 @@ static bool lock_prepare_key_wake(void) {
 // 维护切片不跨越十分钟交接点；定时到达只恢复外设，不作为解锁动作。
 // Maintenance slices cannot overrun the ten-minute handoff; a deadline restores peripherals, never unlocks.
 static uint64_t lock_light_sleep_slice_us(int64_t wake_by) {
-    int64_t remaining=wake_by?wake_by-esp_timer_get_time():INT64_C(60000000);
-    if(remaining<1) return 1;
-    int64_t slice=remaining<INT64_C(60000000)?remaining:INT64_C(60000000);
+    int64_t max_slice = INT64_C(60000000);
     if(lock_clock_active()) {
         struct tm tm_now = {0};
         int interval = lock_clock_local_tm(&tm_now, NULL, NULL) ? lock_clock_interval_minutes(&tm_now) : 1;
         int64_t period_s = (int64_t)interval * 60;
         int64_t secs_left = period_s - (((int64_t)time(NULL) + 8 * 3600) % period_s);
         if(secs_left <= 0 || secs_left > period_s) secs_left = period_s;
-        int64_t clock_slice = secs_left * INT64_C(1000000) + INT64_C(150000);
-        if(clock_slice < slice) slice = clock_slice;
+        max_slice = secs_left * INT64_C(1000000) + INT64_C(150000);
     }
-    return slice<1?1:(uint64_t)slice;
+    int64_t remaining = wake_by ? wake_by - esp_timer_get_time() : max_slice;
+    if(remaining < 1) return 1;
+    int64_t slice = remaining < max_slice ? remaining : max_slice;
+    return slice < 1 ? 1 : (uint64_t)slice;
 }
 // TF/字体已同步关闭且电源轨仍停放时直接断电，不先恢复LCD/TF/前光。
 // With media already closed/synced and rails parked, power off without reviving LCD/SD/light.
@@ -968,13 +1028,48 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
                         vTaskDelay(pdMS_TO_TICKS(120));
                         epd_lcd_deinit();
                         if (touch) (void)cst836u_set_mode(touch, CST836U_MODE_DEEPSLEEP);
+                        if (acc) (void)sc7a20h_shared_irq_idle(acc);
                     }
                     metalio_prepare_light_sleep_pins();
                     esp_err_t kw_err = metalio_prepare_key_wake();
+                    bool irq_idle = false;
+                    for (unsigned tries = 0; kw_err == ESP_OK && tries < 30; ++tries) {
+                        uint16_t inputs = 0xffff;
+                        kw_err = metalio_io_read(&inputs);
+                        if (kw_err == ESP_OK && !(inputs & (1u << 15))) {
+                            if (metalio_confirm_power_key()) {
+                                key_irq = true;
+                                power_confirmed = true;
+                                break;
+                            }
+                        }
+                        if (kw_err == ESP_OK && (inputs & (1u << 15)) && read_pico_ioe_int_level() != 0) {
+                            irq_idle = true;
+                            break;
+                        }
+                        vTaskDelay(pdMS_TO_TICKS(20));
+                    }
                     uint16_t ignored_rails = 0;
                     (void)metalio_sleep_cut_rails(&ignored_rails);
                     (void)metalio_hold_for_light_sleep();
-                    if(kw_err!=ESP_OK||metalio_usb_blocks_sleep()||lock_check_shared_irq_wake(&key_irq,&power_confirmed)) break;
+                    bool irq_stuck = false;
+                    if (!key_irq && kw_err == ESP_OK && irq_idle && read_pico_ioe_int_level() == 0) {
+                        uint16_t inputs = 0xffff;
+                        (void)metalio_io_read(&inputs);
+                        if (!(inputs & (1u << 15)) && metalio_confirm_power_key()) {
+                            key_irq = true;
+                            power_confirmed = true;
+                        } else {
+                            irq_stuck = (read_pico_ioe_int_level() == 0);
+                        }
+                    }
+                    if (key_irq || kw_err != ESP_OK || !irq_idle || irq_stuck || metalio_usb_blocks_sleep()) {
+                        if (!key_irq) {
+                            ESP_LOGW(TAG, "S31 clock re-sleep exit kw=%s irq_idle=%u irq_stuck=%u",
+                                     esp_err_to_name(kw_err), (unsigned)irq_idle, (unsigned)irq_stuck);
+                        }
+                        break;
+                    }
                 }
             }
             err=esp_sleep_enable_timer_wakeup(lock_light_sleep_slice_us(wake_by));
@@ -1339,6 +1434,7 @@ void enter_lock_and_sleep(
     else lock_wait_for_unlock(acc);
     lock_hint_end();
     s_lock_clock_hl=NULL;
+    memset(s_lock_clock_digits, '-', sizeof(s_lock_clock_digits));
     s_lock_clock_entered_us=0;
     s_lock_clock_retry_us=0;
     s_lock_sleep_touch=NULL;
@@ -1361,6 +1457,7 @@ void enter_lock_and_sleep(
 }
 
 void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h_handle_t acc) {
+    s_lock_sleep_touch=touch;
     s_lock_clock_hl=hl;
     lock_hint_begin(hl);
     s_boot_lock_draw=true;
@@ -1382,8 +1479,11 @@ void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h
         }
         lock_hint_end();
         s_lock_clock_hl=NULL;
+        memset(s_lock_clock_digits, '-', sizeof(s_lock_clock_digits));
         s_lock_clock_entered_us=0;
         s_lock_clock_retry_us=0;
+        s_lock_sleep_touch=NULL;
+        (void)lock_resume_media_io(0);
         (void)app_lock_resume_frame(NULL);
         // 异常启动不自动续读，但真实解锁后可以消费已保留的锁定标记。
         // Abnormal startup cannot resume books, but verified unlock can consume the retained lock marker.
@@ -1401,7 +1501,8 @@ void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h
         if(app_settings_lock_style()==3)memset(fb,255,(size_t)epd_width()*epd_height()/2);
         bool drawn = app_settings_lock_style() == 0 ? book_ticket_draw(fb, false) :
             app_settings_lock_style() == 2 ? book_lock_collage_prepare(fb) :
-            app_settings_lock_style() == 3 ? book_lock_bookmark_draw(fb,app_settings_bookmark_path()) : draw_wallpaper(fb);
+            app_settings_lock_style() == 3 ? book_lock_bookmark_draw(fb,app_settings_bookmark_path()) :
+            app_settings_lock_style() == 4 ? draw_lock_clock_full(fb) : draw_wallpaper(fb);
         if (!drawn) ui_lock_fallback_draw(fb);
         enum EpdDrawError result=lock_present_art(hl,app_settings_lock_style());
         guard_draw_result(hl,result);epd_poweroff();
@@ -1410,8 +1511,11 @@ void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h
     lock_screen_authenticate(hl, touch, acc, true);
     lock_hint_end();
     s_lock_clock_hl=NULL;
+    memset(s_lock_clock_digits, '-', sizeof(s_lock_clock_digits));
     s_lock_clock_entered_us=0;
     s_lock_clock_retry_us=0;
+    s_lock_sleep_touch=NULL;
+    (void)lock_resume_media_io(0);
     (void)app_lock_resume_frame(NULL);
     app_font_end_lock(&saved);
     if(pico_boot_lock_pending() && !pico_boot_has_resume())pico_boot_clear_resume();

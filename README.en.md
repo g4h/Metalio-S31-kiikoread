@@ -4,9 +4,9 @@ Custom reading and offline flashcard firmware adapted from open-source kiikoread
 
 [简体中文](README.md) · [Web installer](https://burner.cloudzao.com/zh/registry)
 
-## Features & Enhancements (v1.0.4)
+## Features & Enhancements (v1.0.5)
 
-Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, MOBI/AZW3 support, a calibrated 4.4V OCV + coulomb-counting battery gauge, battery-life optimizations, and a Modern Card UI refresh (`v1.0.4` fixes lock-clock flicker, settings submenu text overlap, and 99% full-charge confirmation):
+Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, MOBI/AZW3 support, BQ27220 hardware gauge + CX25601N 4.4V charging management, battery-life optimizations, and a Modern Card UI refresh (`v1.0.5` ports official 4.4V charging & BQ27220 chip SOC, adds selectable charge current, and fixes lock-clock standby drain with per-digit partial refresh):
 
 - **Modern Card UI Refresh**:
   - Unified Home, Pure-Text Bookshelf, Anki, and Settings around crisp `16–24px` rounded 2px bordered cards, capsule status pills, and solid-black primary CTAs; pure-text bookshelf cards show format pills and progress bars while skipping slow cover wipes for fast opening.
@@ -21,8 +21,8 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, 
 - **MOBI / AZW3 / AZW Ebook Support**:
   - Added native DRM-free `.mobi`, `.azw3`, and `.azw` parsing integrated across bookshelf scanning, TOC navigation, cover extraction, File Manager opening, Wi-Fi transfer, and crash recovery.
 - **Calibrated Battery Gauge, Lock Clock & Battery-Life Optimizations**:
-  - Uses an **IR-compensated resting OCV curve + coulomb counting** gauge calibrated for the 4.4V / 1870mAh cell with NVS persistence, a 35s integration window, and charger-termination full detection (`>= 4180mV` on termination/zero-current) so charging reaches `100%` cleanly without post-unplug drops.
-  - Enabled **ESP-IDF DFS (`53–320 MHz`)**, relaxed idle touch/PMU/SD polling, and auto-switched lock-screen clock updates to every 5 minutes during `00:00–07:00` or after 30 minutes of standby (with proper IO-expander rail restoration on wake).
+  - **BQ27220 Hardware Gauge + CX25601N 4.4V Charging**: Asynchronously configures and verifies the BQ27220 (`2000mAh / 4400mV`) as the primary SOC source with seamless fallback to the calibrated 4.4V OCV + coulomb-counting software gauge. Ports full CX25601N 4.4V init (`ITERM=60mA`, `DPDM off`), dynamic `EN_TERM`, non-blocking recharge kick, `3100mV / 0%` BATFET undervoltage shutdown, and selectable **Charge Current** (`0.5A / 1A / 1.5A`, default `1A`) under Settings → Power & Safety.
+  - **Battery-Life Optimizations & Lock-Clock Efficiency**: Enabled **ESP-IDF DFS (`53–320 MHz`)**, relaxed idle touch/PMU/SD polling, added per-digit partial refresh and `300s` sleep slices for the 5-minute lock clock (`00:00–07:00` or after 30m standby), and fixed light-sleep re-entry / boot-gate standby bugs.
   - Optional **Landscape Clock Lock Screen** (default off) with Chinese weekdays, live battery indicator, and lifetime total reading time; also enlarged reading-time typography on the home dashboard.
   - Four shutdown choices (`Immediate / Light 10m / Light 30m / Never`) and updated auto-lock options (`1m / 10m / 30m / Off`).
 - **Key Bindings, Categorized Settings & Pure-Text Bookshelf**:
@@ -35,11 +35,11 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, 
 
 > **Prerequisite**: Your device must already have a compatible **kiikoread Metalio S31 base** installed. If you are still on stock vendor firmware, install Anki&Read first via the [CloudZao Burner Registry](https://burner.cloudzao.com/zh/registry) or a full 4-file serial flash — **never flash a single application `.bin` to `0x0`**.
 
-1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-1.0.4.bin` to `Metalio-S31-update.bin`; for first-time flashing from stock vendor firmware, use `anki-read-metalio47-1.0.4-merged-0x0.bin` at `0x0`).
+1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-1.0.5.bin` to `Metalio-S31-update.bin`; for first-time flashing from stock vendor firmware, use `anki-read-metalio47-1.0.5-merged-0x0.bin` at `0x0`).
 2. **Copy to TF card root**: Place `Metalio-S31-update.bin` in the root directory of your TF card (`/sdcard/Metalio-S31-update.bin`, not inside a subfolder).
 3. **Insert TF card**: Ensure sufficient battery (> 30% recommended) and insert the TF card into the device.
 4. **Open System Update**: On the device, go to **Settings → System Update → TF Card Update** (tap **Re-check TF card** if not detected immediately).
-5. **Confirm install**: Once the target version (e.g. `1.0.4`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
+5. **Confirm install**: Once the target version (e.g. `1.0.5`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
 6. **Wait for reboot**: Flashing takes a short while — **do not power off or remove the TF card** during flashing. The device reboots automatically into the updated OTA slot while preserving books, fonts, Anki progress (`.kprog`), and settings.
 
 ### Creating & Installing Anki Decks (.kanki)

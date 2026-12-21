@@ -97,6 +97,9 @@ bool app_settings_staged_shutdown(void);
 void app_settings_set_staged_shutdown(bool staged);
 uint8_t app_settings_shutdown_mode(void);
 void app_settings_set_shutdown_mode(uint8_t mode);
+/// 充电电流档位（mA）：500 / 1000 / 1500，默认 1000。
+uint16_t app_settings_charge_current_ma(void);
+void app_settings_set_charge_current_ma(uint16_t ma);
 /// 电源键开机次数：1 单击开机，2 双击开机；默认 1，已保存的选择继续保留。
 /// Power-key boot presses: 1 boots on a single press, 2 needs a double click; defaults to 1 and retains an explicit saved choice.
 uint8_t app_settings_wake_presses(void);

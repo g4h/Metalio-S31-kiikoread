@@ -48,6 +48,7 @@ static bool reader_full_pages_valid(uint8_t pages) {
 #if KIIKO_BOARD_METALIO47
 #define NVS_KEY_PIN_GRACE "pin_grace"
 #define NVS_KEY_PIN_LOCK_AT "pin_lck_at"
+#define NVS_KEY_CHARGE_MA "chg_ma"
 #endif
 #define NVS_KEY_HOME_FULL "home_full"
 #define NVS_KEY_HOME_COMPONENT "home_widget"
@@ -112,6 +113,7 @@ static uint8_t s_wake_presses = 1;
 #if KIIKO_BOARD_METALIO47
 static uint8_t s_pin_grace_code_v;
 static uint32_t s_pin_locked_at;
+static uint16_t s_charge_current_ma = 1000;
 #endif
 static bool s_home_full_refresh = true;
 static app_home_component_t s_home_component = APP_HOME_MOON;
@@ -252,6 +254,13 @@ void app_settings_init(void) {
     if(nvs_get_u8(h,NVS_KEY_PIN_GRACE,&raw)==ESP_OK && raw<=4)s_pin_grace_code_v=raw;
     s_pin_locked_at=0;
     (void)nvs_get_u32(h,NVS_KEY_PIN_LOCK_AT,&s_pin_locked_at);
+    uint16_t chg_ma = 1000;
+    if (nvs_get_u16(h, NVS_KEY_CHARGE_MA, &chg_ma) == ESP_OK &&
+        (chg_ma == 500 || chg_ma == 1000 || chg_ma == 1500)) {
+        s_charge_current_ma = chg_ma;
+    } else {
+        s_charge_current_ma = 1000;
+    }
 #endif
     raw = 1;
     if (nvs_get_u8(h, NVS_KEY_HOME_FULL, &raw) == ESP_OK && raw <= 1) s_home_full_refresh = raw == 1;
@@ -519,6 +528,20 @@ static void nvs_put_u32(const char* key, uint32_t value) {
     nvs_commit(h);
     nvs_close(h);
 }
+uint16_t app_settings_charge_current_ma(void) { return s_charge_current_ma; }
+void app_settings_set_charge_current_ma(uint16_t ma) {
+    if (ma != 500 && ma != 1000 && ma != 1500) ma = 1000;
+    if (ma == s_charge_current_ma) return;
+    s_charge_current_ma = ma;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u16(h, NVS_KEY_CHARGE_MA, ma);
+    nvs_commit(h);
+    nvs_close(h);
+}
+#else
+uint16_t app_settings_charge_current_ma(void) { return 1000; }
+void app_settings_set_charge_current_ma(uint16_t ma) { (void)ma; }
 #endif
 
 app_home_component_t app_settings_home_component(void) { return s_home_component; }

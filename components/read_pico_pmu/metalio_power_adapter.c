@@ -13,6 +13,7 @@
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <stdatomic.h>
 #include <time.h>
 #include <string.h>
 static pmu_snapshot_t state;
@@ -100,9 +101,17 @@ uint32_t read_pico_pmu_lock_key_serial(void) {
     portEXIT_CRITICAL(&key_lock);
     return serial;
 }
+static atomic_bool s_bq_configuring;
+static atomic_bool s_bq_chip_soc;
+static atomic_bool s_bq_deferred_uv;
+static int64_t s_bq_retry_at_us;
+static int s_chip_shown_pct = -1;
+static int64_t s_chip_step_us;
+
 esp_err_t read_pico_pmu_keys_pause(void) {
     portENTER_CRITICAL(&key_lock);
-    bool can_pause=ready && !held && !candidate && action==READ_PICO_PMU_KEY_NONE;
+    bool can_pause=ready && !held && !candidate && action==READ_PICO_PMU_KEY_NONE &&
+        !atomic_load(&s_bq_configuring);
     if (can_pause) { keys_paused=true; ++key_epoch; }
     portEXIT_CRITICAL(&key_lock);
     if(can_pause)metalio_ai_clear();
@@ -119,7 +128,7 @@ void read_pico_pmu_keys_resume(void) {
     int64_t now=esp_timer_get_time()/1000;
     portENTER_CRITICAL(&key_lock);
     held=candidate=valid && valid_again && !(inputs&(1u<<15)) && !(again&(1u<<15));
-    down_since=candidate_since=now; long_sent=false;
+    down_since=held?(now-30):now; candidate_since=now; long_sent=false;
     state.key_state=held?1:0;
     ++key_epoch; keys_paused=false;
     portEXIT_CRITICAL(&key_lock);
@@ -155,37 +164,325 @@ void read_pico_pmu_latch_power_wakeup(void) {
     }
     portEXIT_CRITICAL(&key_lock);
 }
-static esp_err_t charger_update(uint8_t reg,uint8_t mask,uint8_t value) {
-    uint8_t previous;
-    esp_err_t err=metalio_read(0x6b,reg,&previous,1);
-    if (err!=ESP_OK) return err;
-    const uint8_t next=(previous&~mask)|(value&mask);
-    if (next!=previous) err=metalio_write8(0x6b,reg,next);
-    uint8_t verified;
-    if (err==ESP_OK) err=metalio_read(0x6b,reg,&verified,1);
-    if (err==ESP_OK && (verified&mask)!=(next&mask)) err=ESP_ERR_INVALID_RESPONSE;
+#define CX_ADDR                 0x6bu
+#define CX_VREG_TARGET_MV       4400u
+#define CX_UV_SHUTDOWN_MV       3100u
+#define CX_REG_ICHG_LO          0x02u
+#define CX_REG_ICHG_HI          0x03u
+#define CX_REG_VREG_LO          0x04u
+#define CX_REG_VREG_HI          0x05u
+#define CX_REG_IINDPM_LO        0x06u
+#define CX_REG_IINDPM_HI        0x07u
+#define CX_REG_IPRECHG_LO       0x10u
+#define CX_REG_IPRECHG_HI       0x11u
+#define CX_REG_ITERM_LO         0x12u
+#define CX_REG_ITERM_HI         0x13u
+#define CX_REG_CHG_CTRL0        0x14u
+#define CX_REG_CHG_TMR          0x15u
+#define CX_REG_CHG_CTRL1        0x16u
+#define CX_REG_CHG_CTRL3        0x18u
+#define CX_REG_STATUS1          0x1Eu
+#define CX_REG_PART_INFO        0x38u
+#define CX_REG_UNLOCK           0x70u
+
+static uint32_t s_charge_current_ma = 1000;
+static int s_en_term_state = -1;
+static bool s_kick_pending = false;
+static int64_t s_kick_off_us, s_last_kick_us, s_last_chg_us;
+
+static esp_err_t charger_update_bits(uint8_t reg, uint8_t mask, uint8_t shift, uint8_t field) {
+    uint8_t cur = 0;
+    esp_err_t err = metalio_read(CX_ADDR, reg, &cur, 1);
+    if (err != ESP_OK) return err;
+    uint8_t m = (uint8_t)(mask << shift);
+    uint8_t next = (uint8_t)((cur & (uint8_t)~m) | ((field << shift) & m));
+    if (next == cur) return ESP_OK;
+    return metalio_write8(CX_ADDR, reg, next);
+}
+
+static esp_err_t charger_set_vreg_mv(uint32_t mv) {
+    if (mv < 3840u) mv = 3840u;
+    if (mv > 4800u) mv = 4800u;
+    uint32_t code = mv / 10u;
+    esp_err_t err = charger_update_bits(CX_REG_VREG_LO, 0x1Fu, 3, (uint8_t)(code & 0x1Fu));
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_VREG_HI, 0x0Fu, 0, (uint8_t)((code >> 5) & 0x0Fu));
     return err;
 }
+
+static esp_err_t charger_set_iindpm_ma(uint32_t ma) {
+    if (ma < 100u) ma = 100u;
+    if (ma > 3000u) ma = 3000u;
+    uint32_t code = ma / 20u;
+    if (code < 5u) code = 5u;
+    if (code > 150u) code = 150u;
+    esp_err_t err = charger_update_bits(CX_REG_IINDPM_LO, 0x0Fu, 4, (uint8_t)(code & 0x0Fu));
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_IINDPM_HI, 0x0Fu, 0, (uint8_t)((code >> 4) & 0x0Fu));
+    return err;
+}
+
+static esp_err_t charger_set_ichg_ma(uint32_t ma) {
+    if (ma < 80u) ma = 80u;
+    if (ma > 3040u) ma = 3040u;
+    uint32_t code = ma / 80u;
+    if (code < 1u) code = 1u;
+    if (code > 38u) code = 38u;
+    uint32_t applied = code * 80u;
+    esp_err_t err = charger_update_bits(CX_REG_ICHG_LO, 0x03u, 6, (uint8_t)(code & 0x03u));
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_ICHG_HI, 0x0Fu, 0, (uint8_t)((code >> 2) & 0x0Fu));
+    if (err == ESP_OK) err = charger_set_iindpm_ma(applied);
+    return err;
+}
+
+static esp_err_t charger_set_en_term(bool enable) {
+    return charger_update_bits(CX_REG_CHG_CTRL0, 0x01u, 2, enable ? 1u : 0u);
+}
+
+static void charger_unlock_private(bool enable) {
+    if (!enable) {
+        (void)metalio_write8(CX_ADDR, CX_REG_UNLOCK, 0x00u);
+        return;
+    }
+    for (int i = 0; i < 10; ++i) {
+        (void)metalio_write8(CX_ADDR, CX_REG_UNLOCK, 0x00u);
+        (void)metalio_write8(CX_ADDR, CX_REG_UNLOCK, 0x50u);
+        (void)metalio_write8(CX_ADDR, CX_REG_UNLOCK, 0x57u);
+        (void)metalio_write8(CX_ADDR, CX_REG_UNLOCK, 0x44u);
+        uint8_t v = 0;
+        if (metalio_read(CX_ADDR, CX_REG_UNLOCK, &v, 1) == ESP_OK && v == 0x03u) return;
+    }
+    ESP_LOGW("metalio_power", "CX25601N private unlock failed");
+}
+
+static esp_err_t charger_enter_batfet_shutdown(void) {
+    esp_err_t err = metalio_write8(CX_ADDR, CX_REG_CHG_CTRL3, 0x01u);
+    if (err == ESP_OK) ESP_LOGW("metalio_power", "CX25601N REG0x18=0x01 (BATFET shutdown)");
+    return err;
+}
+
 static esp_err_t charger_init(void) {
-    uint8_t part;
-    esp_err_t err=metalio_read(0x6b,0x38,&part,1);
-    // 原厂cx25601n hw_init_defaults/enable_charge/enable_otg的公开控制位。
-    // Public control bits from reference cx25601n hw_init_defaults/enable_charge/enable_otg.
-    // 保留既有电压、电流、终止阈值与私有寄存器，只解除OTG/HIZ并开启无看门狗充电。
-    // Preserve voltage/current/termination/private registers; exit OTG/HIZ and enable charging without its watchdog.
-    if (err==ESP_OK) err=charger_update(0x18,0x40,0);
-    if (err==ESP_OK) err=charger_update(0x16,0x33,0x20);
-    charger_initialized=err==ESP_OK;
-    ESP_LOGI("metalio_power","CX25601N init=%s part=%02x",esp_err_to_name(err),err==ESP_OK?part:0);
+    uint8_t part = 0;
+    esp_err_t err = metalio_read(CX_ADDR, CX_REG_PART_INFO, &part, 1);
+    // 对齐官方 cx25601n hw_init_defaults：关闭 DPDM、解除 OTG/HIZ/WDT、设 4.4V VREG 与 60mA ITERM。
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_CHG_CTRL3, 0x01u, 6, 0u);
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_CHG_TMR, 0x01u, 6, 0u);
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_CHG_CTRL1, 0x01u, 4, 0u);
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_CHG_CTRL1, 0x03u, 0, 0u);
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_IPRECHG_LO, 0x0Fu, 4, 0x0Cu);
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_IPRECHG_HI, 0x01u, 0, 0x00u);
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_ITERM_LO, 0x1Fu, 3, 0x06u);
+    if (err == ESP_OK) err = charger_update_bits(CX_REG_ITERM_HI, 0x01u, 0, 0x00u);
+    if (err == ESP_OK) err = charger_set_vreg_mv(CX_VREG_TARGET_MV);
+    if (err == ESP_OK) err = charger_set_ichg_ma(s_charge_current_ma);
+    if (err == ESP_OK) {
+        charger_unlock_private(true);
+        (void)metalio_write8(CX_ADDR, 0x86u, 0x06u);
+        (void)metalio_write8(CX_ADDR, 0x3Au, 0x10u);
+        (void)metalio_write8(CX_ADDR, 0x46u, 0x20u);
+        charger_unlock_private(false);
+        (void)charger_update_bits(CX_REG_CHG_CTRL0, 0x01u, 0, 1u);
+        (void)charger_update_bits(CX_REG_CHG_CTRL3, 0x01u, 2, 0u);
+        (void)charger_update_bits(0x1Au, 0x01u, 7, 1u);
+        (void)charger_update_bits(0x23u, 0x07u, 2, 0x07u);
+        (void)charger_update_bits(0x24u, 0x01u, 3, 1u);
+        err = charger_update_bits(CX_REG_CHG_CTRL1, 0x01u, 5, 1u);
+    }
+    s_en_term_state = -1;
+    charger_initialized = (err == ESP_OK);
+    ESP_LOGI("metalio_power", "CX25601N init=%s part=%02x vreg=%u ichg=%lu",
+             esp_err_to_name(err), err == ESP_OK ? part : 0,
+             CX_VREG_TARGET_MV, (unsigned long)s_charge_current_ma);
     return err;
 }
+
+esp_err_t read_pico_pmu_set_charge_current_ma(uint32_t ma) {
+    if (ma < 80u) ma = 80u;
+    if (ma > 3040u) ma = 3040u;
+    s_charge_current_ma = ma;
+    if (!charger_initialized) return ESP_OK;
+    return charger_set_ichg_ma(s_charge_current_ma);
+}
+
+#define BQ_ADDR             0x55u
+#define BQ_DESIGN_CAP_MAH   2000u
+#define BQ_FACTORY_CAP_MAH  3000u
+#define BQ_CONFIG_VER       1
+#define BQ_REG_VOLTAGE      0x08u
+#define BQ_REG_BATT_STATUS  0x0Au
+#define BQ_REG_CURRENT      0x0Cu
+#define BQ_REG_REM_CAP      0x10u
+#define BQ_REG_FCC          0x12u
+#define BQ_REG_SOC          0x2Cu
+#define BQ_REG_OP_STATUS    0x3Au
+#define BQ_REG_DESIGN_CAP   0x3Cu
+#define BQ_OP_CFGUPDATE     (1u << 10)
+#define BQ_OP_SEC_MASK      (3u << 1)
+#define BQ_OP_INITCOMP      (1u << 5)
+#define BQ_OP_SUSPENDED     (BQ_OP_CFGUPDATE | 1u)
+#define BQ_STAT_BATTPRES    (1u << 3)
+
+static bool bq_read_u16(uint8_t reg, uint16_t *out) {
+    uint8_t buf[2] = {0};
+    if (metalio_read(BQ_ADDR, reg, buf, sizeof(buf)) != ESP_OK) return false;
+    *out = (uint16_t)(buf[0] | ((uint16_t)buf[1] << 8));
+    return true;
+}
+
+static bool bq_write_word(uint8_t reg, uint16_t value) {
+    uint8_t data[2] = {(uint8_t)(value & 0xffu), (uint8_t)(value >> 8)};
+    if (metalio_write(BQ_ADDR, reg, data, sizeof(data)) != ESP_OK) return false;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    return true;
+}
+
+static bool bq_wait_op_status(uint16_t mask, uint16_t expected, uint16_t *status) {
+    for (int i = 0; i <= 10; ++i) {
+        if (i > 0) vTaskDelay(pdMS_TO_TICKS(500));
+        if (!bq_read_u16(BQ_REG_OP_STATUS, status)) return false;
+        if ((*status & mask) == expected) return true;
+    }
+    return false;
+}
+
+static bool bq_update_data_word(uint16_t address, uint16_t value) {
+    if (!bq_write_word(0x3Eu, address)) return false;
+    uint8_t block[36];
+    if (metalio_read(BQ_ADDR, 0x3Eu, block, sizeof(block)) != ESP_OK ||
+        block[0] != (address & 0xffu) || block[1] != (address >> 8) ||
+        block[35] < 6u || block[35] > sizeof(block)) {
+        return false;
+    }
+    uint8_t sum = 0;
+    for (unsigned i = 0; i < block[35] - 2u; ++i) sum += block[i];
+    if ((uint8_t)(sum + block[34]) != 0xffu) return false;
+    if (((uint16_t)(block[2] << 8) | block[3]) == value) return true;
+    block[2] = (uint8_t)(value >> 8);
+    block[3] = (uint8_t)(value & 0xffu);
+    if (metalio_write(BQ_ADDR, 0x3Eu, block, 4) != ESP_OK) return false;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    uint8_t checksum = (uint8_t)(0xffu - (block[0] + block[1] + block[2] + block[3]));
+    if (!bq_write_word(0x60u, (uint16_t)checksum | (6u << 8))) return false;
+    vTaskDelay(pdMS_TO_TICKS(100));
+    uint8_t verify[4] = {0};
+    if (!bq_write_word(0x3Eu, address) || metalio_read(BQ_ADDR, 0x3Eu, verify, sizeof(verify)) != ESP_OK ||
+        verify[0] != block[0] || verify[1] != block[1] ||
+        (((uint16_t)verify[2] << 8) | verify[3]) != value) {
+        return false;
+    }
+    return true;
+}
+
+static bool bq_configure(void) {
+    uint16_t mv = 0;
+    if (bq_read_u16(BQ_REG_VOLTAGE, &mv) && mv >= 2500u && mv <= 5000u && mv <= CX_UV_SHUTDOWN_MV) {
+        atomic_store(&s_bq_deferred_uv, true);
+        return false;
+    }
+    uint16_t status = 0, fcc = 0, design = 0;
+    if (!bq_read_u16(BQ_REG_OP_STATUS, &status)) return false;
+    if ((status & BQ_OP_CFGUPDATE) &&
+        (!bq_write_word(0x00u, 0x0092u) || !bq_wait_op_status(BQ_OP_CFGUPDATE, 0u, &status))) {
+        return false;
+    }
+    if (!(status & BQ_OP_INITCOMP) &&
+        !bq_wait_op_status(BQ_OP_INITCOMP, BQ_OP_INITCOMP, &status)) {
+        return false;
+    }
+    if (!bq_read_u16(BQ_REG_FCC, &fcc) || !bq_read_u16(BQ_REG_DESIGN_CAP, &design)) return false;
+
+    uint8_t init_u8 = 0;
+    int32_t ver_i32 = 0;
+    nvs_handle_t h;
+    if (nvs_open("bq27220", NVS_READWRITE, &h) != ESP_OK) return false;
+    (void)nvs_get_u8(h, "fcc_init", &init_u8);
+    (void)nvs_get_i32(h, "config_ver", &ver_i32);
+    const bool initialized = (init_u8 != 0);
+    if (ver_i32 == BQ_CONFIG_VER && initialized && design == BQ_DESIGN_CAP_MAH && fcc != 0u &&
+        (status & (BQ_OP_SEC_MASK | BQ_OP_SUSPENDED)) == BQ_OP_SEC_MASK) {
+        nvs_close(h);
+        ESP_LOGI("metalio_power", "BQ27220 config retained design=%u fcc=%u", design, fcc);
+        return true;
+    }
+    if (ver_i32 != 0) {
+        (void)nvs_erase_key(h, "config_ver");
+        (void)nvs_commit(h);
+    }
+
+    const bool seed_fcc = (fcc == BQ_FACTORY_CAP_MAH) &&
+        (design == BQ_FACTORY_CAP_MAH || (!initialized && design == BQ_DESIGN_CAP_MAH));
+    bool access = true;
+    if ((status & BQ_OP_SEC_MASK) == BQ_OP_SEC_MASK) {
+        access = false;
+        for (int i = 0; i < 17; ++i) {
+            if (!bq_write_word(0x00u, 0x0414u) || !bq_write_word(0x00u, 0x3672u)) break;
+            vTaskDelay(pdMS_TO_TICKS(500));
+            if (!bq_read_u16(BQ_REG_OP_STATUS, &status)) break;
+            uint16_t sec = status & BQ_OP_SEC_MASK;
+            if (sec == (2u << 1) || sec == (1u << 1)) { access = true; break; }
+        }
+    }
+    if (access && (status & BQ_OP_SEC_MASK) != (1u << 1)) {
+        access = bq_write_word(0x00u, 0xffffu) && bq_write_word(0x00u, 0xffffu) &&
+                 bq_wait_op_status(BQ_OP_SEC_MASK, 1u << 1, &status);
+    }
+    const bool entered = access && bq_write_word(0x00u, 0x0090u);
+    if (access) vTaskDelay(pdMS_TO_TICKS(2000));
+    const bool updated = entered && bq_wait_op_status(BQ_OP_CFGUPDATE, BQ_OP_CFGUPDATE, &status) &&
+                         (!seed_fcc || bq_update_data_word(0x929Du, BQ_DESIGN_CAP_MAH)) &&
+                         bq_update_data_word(0x929Fu, BQ_DESIGN_CAP_MAH) &&
+                         bq_update_data_word(0x91FDu, 4400u) &&
+                         bq_update_data_word(0x92A5u, 100u);
+    const bool reinit = updated && seed_fcc;
+    const bool exited = !access || (bq_write_word(0x00u, reinit ? 0x0091u : 0x0092u) &&
+                                    bq_wait_op_status(BQ_OP_CFGUPDATE, 0u, &status) &&
+                                    (!reinit || bq_wait_op_status(BQ_OP_INITCOMP, BQ_OP_INITCOMP, &status)));
+    const bool sealed = bq_write_word(0x00u, 0x0030u) &&
+                        bq_wait_op_status(BQ_OP_SEC_MASK, BQ_OP_SEC_MASK, &status);
+    bool ok = updated && exited && sealed &&
+              bq_read_u16(BQ_REG_DESIGN_CAP, &design) && design == BQ_DESIGN_CAP_MAH &&
+              bq_read_u16(BQ_REG_FCC, &fcc) && fcc != 0u && (!seed_fcc || fcc == BQ_DESIGN_CAP_MAH);
+    if (ok) {
+        if (!initialized) (void)nvs_set_u8(h, "fcc_init", 1u);
+        (void)nvs_set_i32(h, "config_ver", BQ_CONFIG_VER);
+        (void)nvs_commit(h);
+        ESP_LOGI("metalio_power", "BQ27220 config verified design=%u fcc=%u", design, fcc);
+    } else {
+        ESP_LOGW("metalio_power", "BQ27220 config failed updated=%d exited=%d sealed=%d design=%u fcc=%u",
+                 updated, exited, sealed, design, fcc);
+    }
+    nvs_close(h);
+    return ok;
+}
+
+static void bq_cfg_task(void *arg) {
+    (void)arg;
+    bool ok = bq_configure();
+    atomic_store(&s_bq_chip_soc, ok);
+    s_bq_retry_at_us = ok ? 0 : (esp_timer_get_time() + INT64_C(30000000));
+    atomic_store(&s_bq_configuring, false);
+    vTaskDelete(NULL);
+}
+
+static void bq_start_config_async(void) {
+    portENTER_CRITICAL(&key_lock);
+    bool paused = keys_paused;
+    portEXIT_CRITICAL(&key_lock);
+    if (paused || atomic_load(&s_bq_configuring)) return;
+    int64_t now = esp_timer_get_time();
+    if (s_bq_retry_at_us && now < s_bq_retry_at_us) return;
+    atomic_store(&s_bq_configuring, true);
+    if (xTaskCreate(bq_cfg_task, "bq_cfg", 4096, NULL, 2, NULL) != pdPASS) {
+        atomic_store(&s_bq_configuring, false);
+        s_bq_retry_at_us = now + INT64_C(30000000);
+    }
+}
+
 #define METALIO_BAT_RINT_MOHM       90
 #define METALIO_BAT_FCC_DEFAULT_MAH 1870u
 #define METALIO_BAT_FCC_MIN_MAH     1200u
 #define METALIO_BAT_FCC_MAX_MAH     2400u
 #define METALIO_BAT_FULL_CONFIRM_MV 4300u
-#define METALIO_BAT_FULL_TERM_MV    4180u
-#define METALIO_BAT_FULL_EXIT_MV    4140u
+#define METALIO_BAT_FULL_TERM_MV    4250u
+#define METALIO_BAT_FULL_EXIT_MV    4200u
 #define METALIO_BAT_FULL_HOLD_US    INT64_C(30000000)
 #define METALIO_BAT_FULL_TERM_US    INT64_C(15000000)
 #define METALIO_BAT_STEP_US         INT64_C(15000000)
@@ -376,7 +673,7 @@ static int metalio_gauge_update(unsigned mv, bool current_ok, int current_ma,
     }
     if (!high_v_full && !term_v_full && (discharging || !vbus_present) &&
         (s_gauge.rem_mas <= (fcc_mas * 990LL) / 1000LL ||
-         (mv < METALIO_BAT_FULL_EXIT_MV && v_ocv < 4130))) {
+         (mv < METALIO_BAT_FULL_EXIT_MV && v_ocv < 4190))) {
         s_gauge.full_confirmed = false;
     }
 
@@ -437,74 +734,196 @@ static void battery(void) {
     if (!charger_initialized && now>=charger_retry_at) {
         (void)charger_init(); charger_retry_at=now+30000000;
     }
+    if (s_kick_pending && now - s_kick_off_us >= 200000) {
+        (void)charger_update_bits(CX_REG_CHG_CTRL1, 0x01u, 4, 0u);
+        (void)charger_update_bits(CX_REG_CHG_CTRL1, 0x01u, 5, 1u);
+        s_kick_pending = false;
+    }
+
     const bool was_charging=(state.flags&PMU_STATUS_CHARGING_ACTIVE)!=0;
-    uint8_t r[2]; state.flags &= ~(PMU_STATUS_BATTERY_VALID|PMU_STATUS_CHARGING_ACTIVE); state.quick_ok=false;
+    const bool had_valid=(state.flags&PMU_STATUS_BATTERY_VALID)!=0;
     unsigned mv = 0;
     bool mv_ok = false;
-    if (metalio_read(0x55,0x08,r,2)==ESP_OK) {
-        mv = (unsigned)r[0] | ((unsigned)r[1] << 8);
-        if (mv >= 2500u && mv <= 5000u) mv_ok = true;
-    }
-    // 官方BQ27220说明：0x0C为有符号mA，±5mA死区；VBUS_STAT因关闭DPDM不能判断插电。
-    // Vendor BQ27220 guidance:0x0C is signed mA with a±5mA deadband; disabled DPDM makes VBUS_STAT unsuitable for detecting input.
-    const bool current_ok=metalio_read(0x55,0x0c,r,2)==ESP_OK;
-    const int current_ma=current_ok?(int16_t)((unsigned)r[0]|(unsigned)r[1]<<8):0;
-    uint8_t charger=0,control=0,otg=0;
-    const bool status_ok=metalio_read(0x6b,0x1e,&charger,1)==ESP_OK;
-    const bool control_ok=metalio_read(0x6b,0x16,&control,1)==ESP_OK;
-    const bool otg_ok=metalio_read(0x6b,0x18,&otg,1)==ESP_OK;
-    const bool charger_ok=status_ok&&control_ok&&otg_ok;
-    const bool disabled=(control_ok&&!(control&0x20))||(otg_ok&&(otg&0x40));
-    bool known=true,charging=false;
-    if(disabled)charging=false;
-    else if(charger_ok&&((charger>>3)&3)!=0)charging=true;
-    else if(current_ok&&current_ma>5)charging=true;
-    else if(current_ok&&current_ma< -5)charging=false;
-    else if(charger_ok)charging=((charger>>3)&3)!=0;
-    else if(!current_ok)known=false;
-    if(known)charge_valid_at=now;
-    else charging=was_charging&&charge_valid_at&&now-charge_valid_at<6000000;
+    bool current_ok = false;
+    int current_ma = 0;
+    bool used_chip_soc = false;
+    int chip_pct = -1;
 
+    if (atomic_load(&s_bq_configuring)) {
+        if (had_valid) {
+            mv = state.battery_mv;
+            mv_ok = (mv >= 2500u && mv <= 5000u);
+            chip_pct = (int)(state.soc_permille / 10u);
+            used_chip_soc = atomic_load(&s_bq_chip_soc);
+        }
+    } else if (atomic_load(&s_bq_chip_soc)) {
+        uint8_t data[BQ_REG_DESIGN_CAP - BQ_REG_VOLTAGE + 2];
+        if (metalio_read(BQ_ADDR, BQ_REG_VOLTAGE, data, sizeof(data)) == ESP_OK) {
+            uint16_t raw_mv = (uint16_t)(data[0] | ((uint16_t)data[1] << 8));
+            uint16_t batt_stat = (uint16_t)(data[BQ_REG_BATT_STATUS - BQ_REG_VOLTAGE] |
+                                            ((uint16_t)data[BQ_REG_BATT_STATUS - BQ_REG_VOLTAGE + 1] << 8));
+            current_ma = (int16_t)(data[BQ_REG_CURRENT - BQ_REG_VOLTAGE] |
+                                   ((uint16_t)data[BQ_REG_CURRENT - BQ_REG_VOLTAGE + 1] << 8));
+            current_ok = true;
+            uint16_t fcc = (uint16_t)(data[BQ_REG_FCC - BQ_REG_VOLTAGE] |
+                                      ((uint16_t)data[BQ_REG_FCC - BQ_REG_VOLTAGE + 1] << 8));
+            uint16_t soc = (uint16_t)(data[BQ_REG_SOC - BQ_REG_VOLTAGE] |
+                                      ((uint16_t)data[BQ_REG_SOC - BQ_REG_VOLTAGE + 1] << 8));
+            uint16_t op_stat = (uint16_t)(data[BQ_REG_OP_STATUS - BQ_REG_VOLTAGE] |
+                                          ((uint16_t)data[BQ_REG_OP_STATUS - BQ_REG_VOLTAGE + 1] << 8));
+            uint16_t design = (uint16_t)(data[BQ_REG_DESIGN_CAP - BQ_REG_VOLTAGE] |
+                                         ((uint16_t)data[BQ_REG_DESIGN_CAP - BQ_REG_VOLTAGE + 1] << 8));
+            if (raw_mv >= 2500u && raw_mv <= 5000u) { mv = raw_mv; mv_ok = true; }
+            const bool gauging = (batt_stat & BQ_STAT_BATTPRES) &&
+                                 (op_stat & BQ_OP_INITCOMP) && !(op_stat & BQ_OP_SUSPENDED);
+            if (gauging && design != BQ_DESIGN_CAP_MAH) {
+                ESP_LOGW("metalio_power", "BQ27220 design mismatch (%u), reconfiguring", design);
+                atomic_store(&s_bq_chip_soc, false);
+                s_bq_retry_at_us = 0;
+                bq_start_config_async();
+            } else if (mv_ok && gauging && soc <= 100u && fcc != 0u) {
+                if (s_chip_shown_pct < 0 || (int)soc > s_chip_shown_pct) {
+                    s_chip_shown_pct = (int)soc;
+                    s_chip_step_us = now;
+                } else if ((int)soc < s_chip_shown_pct && now - s_chip_step_us >= INT64_C(30000000)) {
+                    --s_chip_shown_pct;
+                    s_chip_step_us = now;
+                }
+                chip_pct = s_chip_shown_pct;
+                used_chip_soc = true;
+                s_gauge.shown_pct = chip_pct;
+            }
+        }
+    } else {
+        uint8_t r[2];
+        if (metalio_read(BQ_ADDR, BQ_REG_VOLTAGE, r, 2) == ESP_OK) {
+            mv = (unsigned)r[0] | ((unsigned)r[1] << 8);
+            if (mv >= 2500u && mv <= 5000u) mv_ok = true;
+        }
+        // 官方BQ27220说明：0x0C为有符号mA，±5mA死区；VBUS_STAT因关闭DPDM不能判断插电。
+        // Vendor BQ27220 guidance:0x0C is signed mA with a±5mA deadband; disabled DPDM makes VBUS_STAT unsuitable for detecting input.
+        current_ok = metalio_read(BQ_ADDR, BQ_REG_CURRENT, r, 2) == ESP_OK;
+        current_ma = current_ok ? (int16_t)((unsigned)r[0] | ((unsigned)r[1] << 8)) : 0;
+        if (atomic_load(&s_bq_deferred_uv) && mv_ok && mv > 3300u) {
+            atomic_store(&s_bq_deferred_uv, false);
+            s_bq_retry_at_us = 0;
+            bq_start_config_async();
+        } else if (!atomic_load(&s_bq_deferred_uv) && s_bq_retry_at_us && now >= s_bq_retry_at_us) {
+            bq_start_config_async();
+        }
+    }
+
+    state.flags &= ~(PMU_STATUS_BATTERY_VALID|PMU_STATUS_CHARGING_ACTIVE); state.quick_ok=false;
+    uint8_t charger=0,control=0,otg=0;
+    const bool status_ok=metalio_read(CX_ADDR,CX_REG_STATUS1,&charger,1)==ESP_OK;
+    const bool control_ok=metalio_read(CX_ADDR,CX_REG_CHG_CTRL1,&control,1)==ESP_OK;
+    const bool otg_ok=metalio_read(CX_ADDR,CX_REG_CHG_CTRL3,&otg,1)==ESP_OK;
+    const bool charger_ok=status_ok&&control_ok&&otg_ok;
+    const bool disabled=(control_ok&&!(control&0x20u))||(otg_ok&&(otg&0x40u));
     const unsigned vbus_src = charger_ok ? (unsigned)(charger & 7u) : 0u;
     const unsigned chg_stat = charger_ok ? (unsigned)((charger >> 3) & 3u) : 0u;
     const bool vbus_present = charger_ok && !disabled && vbus_src != 0u && vbus_src != 7u;
+
+    bool known=true,charging=false;
+    if (s_kick_pending) charging = was_charging;
+    else if (disabled) charging=false;
+    else if (current_ok && current_ma > 5) charging=true;
+    else if (charger_ok && chg_stat != 0u) charging=true;
+    else if (current_ok && current_ma < -5) charging=false;
+    else if (charger_ok) charging=false;
+    else if (!current_ok) known=false;
+    if (known) charge_valid_at=now;
+    else charging=was_charging&&charge_valid_at&&now-charge_valid_at<6000000;
+    if (charging) s_last_chg_us = now;
+
+    // 对齐官方 charger_vreg_task：动态管理 EN_TERM，未到 4.4V 提前停充时非阻塞再充 kick。
+    if (charger_initialized && charger_ok && !disabled && mv_ok && !s_kick_pending) {
+        const bool want_en_term = (mv >= CX_VREG_TARGET_MV);
+        if (s_en_term_state != (int)want_en_term && charger_set_en_term(want_en_term) == ESP_OK) {
+            s_en_term_state = want_en_term ? 1 : 0;
+        }
+        const bool recent_chg = vbus_present || was_charging ||
+            (s_last_chg_us && now - s_last_chg_us < INT64_C(120000000));
+        if (chg_stat == 0u && mv < CX_VREG_TARGET_MV && current_ok &&
+            current_ma >= -5 && current_ma < 5 && recent_chg &&
+            (!s_last_kick_us || now - s_last_kick_us >= INT64_C(30000000))) {
+            ESP_LOGI("metalio_power", "CX25601N kick recharge mv=%u < %u", mv, CX_VREG_TARGET_MV);
+            (void)charger_set_vreg_mv(CX_VREG_TARGET_MV);
+            if (charger_set_en_term(false) == ESP_OK) s_en_term_state = 0;
+            (void)charger_update_bits(CX_REG_CHG_CTRL1, 0x01u, 5, 0u);
+            (void)charger_update_bits(CX_REG_CHG_CTRL1, 0x01u, 4, 0u);
+            s_kick_pending = true;
+            s_kick_off_us = now;
+            s_last_kick_us = now;
+            charging = true;
+        }
+    }
+
     const bool zero_current_done = chg_stat == 0u && current_ok &&
         current_ma >= -5 && current_ma <= 5 &&
-        (s_gauge.charge_dir > 0 || s_gauge.shown_pct >= 95);
-    const bool charger_term_full = vbus_present && (chg_stat == 3u || zero_current_done);
+        (s_gauge.charge_dir > 0 || s_gauge.shown_pct >= 93);
+    const bool charger_term_full = vbus_present && zero_current_done;
 
     int pct = -1;
     if (mv_ok) {
-        const bool raw_charging = current_ok ? (current_ma > 5) : charging;
-        const bool discharging = current_ok ? (current_ma < -5) : !charging;
-        pct = metalio_gauge_update(mv, current_ok, current_ma, raw_charging, discharging,
-                                   vbus_present, charger_term_full, now);
+        if (used_chip_soc) {
+            pct = chip_pct;
+        } else {
+            const bool raw_charging = current_ok ? (current_ma > 5) : charging;
+            const bool discharging = current_ok ? (current_ma < -5) : !charging;
+            pct = metalio_gauge_update(mv, current_ok, current_ma, raw_charging, discharging,
+                                       vbus_present, charger_term_full, now);
+        }
         state.battery_mv = (uint16_t)mv;
         state.soc_permille = (uint16_t)(pct * 10);
         state.flags |= PMU_STATUS_BATTERY_VALID;
     } else {
         s_gauge.full_above_since_us = 0;
     }
-    const bool ui_charging = charging && (pct < 100);
+    const bool ui_charging = (current_ok ? (current_ma > 5 || (charger_ok && chg_stat != 0u)) : charging) &&
+                             (pct < 100);
     state.charge_state=known?(charging?PMU_CHARGE_CHARGING:PMU_CHARGE_NOT_CHARGING):PMU_CHARGE_UNKNOWN;
     if(ui_charging)state.flags|=PMU_STATUS_CHARGING_ACTIVE;
     state.status_ok=(state.flags&PMU_STATUS_BATTERY_VALID)!=0 || charger_ok || current_ok || (!known&&ui_charging);
+
+    static unsigned s_uv_hits = 0;
+    if (mv_ok && !vbus_present && !charging && (!current_ok || current_ma <= 5) &&
+        (mv <= CX_UV_SHUTDOWN_MV || (used_chip_soc && pct == 0))) {
+        if (++s_uv_hits >= 3) {
+            ESP_LOGW("metalio_power", "UV protect shutdown mv=%u pct=%d", mv, pct);
+            if (s_gauge.initialized) metalio_gauge_nvs_save(true, now);
+            metalio_frontlight(0, 50);
+            metalio_tps_off();
+            if (charger_enter_batfet_shutdown() != ESP_OK) metalio_poweroff();
+        }
+    } else {
+        s_uv_hits = 0;
+    }
+
     // 单次I2C失败仅短暂保留已确认图标；明确拔电/停止/OTG立即清除，六秒内无有效依据则过期。
     // Briefly retain a confirmed icon through an I2C fault; explicit discharge/disable/OTG clears it immediately, and evidence expires within six seconds.
     static uint32_t previous=UINT32_MAX;
     const uint32_t status=(charger_ok?(uint32_t)charger|((uint32_t)control<<8)|((uint32_t)otg<<16):0x00ffffffu)|
-        (ui_charging?0x01000000u:0)|(current_ok?0x02000000u:0);
+        (ui_charging?0x01000000u:0)|(current_ok?0x02000000u:0)|(used_chip_soc?0x04000000u:0);
     if(status!=previous){
         previous=status;
-        ESP_LOGI("metalio_power","battery valid=%u mv=%u soc=%u current=%s/%d mA charging=%u charger=%s status=%02x control=%02x otg=%02x",
-            (unsigned)((state.flags&PMU_STATUS_BATTERY_VALID)!=0),state.battery_mv,state.soc_permille,
+        ESP_LOGI("metalio_power","battery valid=%u mode=%s mv=%u soc=%u current=%s/%d mA charging=%u charger=%s status=%02x control=%02x otg=%02x",
+            (unsigned)((state.flags&PMU_STATUS_BATTERY_VALID)!=0),used_chip_soc?"chip":"sw",
+            state.battery_mv,state.soc_permille,
             current_ok?"valid":"unavailable",current_ma,(unsigned)ui_charging,
             charger_ok?"online":"unavailable",charger,control,otg);
     }
 }
 esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus,const read_pico_pmu_config_t *cfg) {
     (void)bus;(void)cfg; ready=metalio_ioe()!=NULL; state.present=ready;
-    if (ready) { held=candidate=metalio_key_down(); down_since=candidate_since=esp_timer_get_time()/1000; metalio_gauge_nvs_load(); battery(); (void)rtc_read(); }
+    if (ready) {
+        held=candidate=metalio_key_down();
+        down_since=candidate_since=esp_timer_get_time()/1000;
+        metalio_gauge_nvs_load();
+        battery();
+        (void)rtc_read();
+        bq_start_config_async();
+    }
     if (ready && !key_task && xTaskCreate(key_feed,"metalio_keys",2048,NULL,5,&key_task)!=pdPASS) ready=false;
     return ready?ESP_OK:ESP_ERR_INVALID_STATE;
 }

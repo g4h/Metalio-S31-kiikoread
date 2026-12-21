@@ -226,6 +226,8 @@ esp_err_t read_pico_pmu_keys_pause(void);
 void read_pico_pmu_keys_resume(void);
 /// 仅在P17独占EXT1唤醒后补记已释放的真实短按，不直接解锁。/ Latch an already released P17-only EXT1 press without bypassing unlock policy.
 void read_pico_pmu_latch_power_wakeup(void);
+/// 设置 CX25601N 充电电流档位（500 / 1000 / 1500 mA，同步更新 IINDPM）。
+esp_err_t read_pico_pmu_set_charge_current_ma(uint32_t ma);
 #else
 /// 开机证据只能消费一次。/ Boot evidence is consumed once.
 bool read_pico_pmu_take_boot_short_press(void);

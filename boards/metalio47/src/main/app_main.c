@@ -176,7 +176,10 @@ void app_main(void) {
     read_pico_handle_t hw;
     if (read_pico_init(&hw) != ESP_OK) return;
     rp_boot_mark("hw");
-    if (hw.pmu_ready) restore_time_from_pmu();
+    if (hw.pmu_ready) {
+        (void)read_pico_pmu_set_charge_current_ma(app_settings_charge_current_ma());
+        restore_time_from_pmu();
+    }
     const bool vcom_ok = resolve_vcom_at_boot();
     rp_boot_mark("vcom");
     ESP_LOGI(TAG,"TPS65185 last VCOM register readback=%dmV",metalio_tps_vcom_mv());

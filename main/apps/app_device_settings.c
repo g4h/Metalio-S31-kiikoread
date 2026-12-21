@@ -1802,6 +1802,12 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
             labels[count] = "锁屏密码";
             values[count] = lock_pin_enabled() ? "已开启" : "已关闭";
             icons[count++] = 16;
+#if KIIKO_BOARD_METALIO47
+            uint16_t chg_ma = app_settings_charge_current_ma();
+            labels[count] = "充电电流";
+            values[count] = chg_ma == 500 ? "0.5A" : chg_ma == 1500 ? "1.5A" : "1A";
+            icons[count++] = 9;
+#endif
         } else if (s_page == SETTINGS_CAT_SYSTEM) {
             cat_title = "时间与更新";
             group_title = "时钟、升级与备份";
@@ -2986,11 +2992,23 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             return APP_REDRAW_PAGE;
         }
         if (s_page == SETTINGS_CAT_POWER) {
+#if KIIKO_BOARD_METALIO47
+            if (row >= 5) return APP_REDRAW_NONE;
+#else
             if (row >= 4) return APP_REDRAW_NONE;
+#endif
             if (row == 0) s_page = SETTINGS_POWER_SLEEP;
             else if (row == 1) s_page = SETTINGS_AUTO_LOCK;
             else if (row == 2) app_settings_set_wake_presses(app_settings_wake_presses() == 2 ? 1 : 2);
-            else { s_page = SETTINGS_LOCK_PIN; s_notice[0] = 0; }
+            else if (row == 3) { s_page = SETTINGS_LOCK_PIN; s_notice[0] = 0; }
+#if KIIKO_BOARD_METALIO47
+            else {
+                uint16_t cur = app_settings_charge_current_ma();
+                uint16_t next = cur == 500 ? 1000 : (cur == 1000 ? 1500 : 500);
+                app_settings_set_charge_current_ma(next);
+                (void)read_pico_pmu_set_charge_current_ma(next);
+            }
+#endif
             return APP_REDRAW_PAGE;
         }
         if (s_page == SETTINGS_CAT_SYSTEM) {
