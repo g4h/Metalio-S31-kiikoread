@@ -407,7 +407,11 @@ static bool supported(int folder, const char *name) {
     if (!ext) return false;
     if (folder == 0) return book_ext_is_supported(ext);
     if (folder == 1) return !strcasecmp(ext, ".jpg") || !strcasecmp(ext, ".jpeg") || !strcasecmp(ext, ".png");
+#if KIIKO_BOARD_METALIO47
+    return !strcasecmp(ext, ".ttf") || !strcasecmp(ext, ".ttc");
+#else
     return !strcasecmp(ext, ".ttf") || !strcasecmp(ext, ".otf");
+#endif
 }
 
 static int compare_files(const void *left, const void *right) {
@@ -444,6 +448,9 @@ static void scan_folder(int folder) {
         if (!is_dir && !is_file) continue;
         if (s_view == FILE_VIEW_MOVE && !is_dir) continue;
         if (folder != 3 && (!is_file || !supported(folder, entry->d_name))) continue;
+#if KIIKO_BOARD_METALIO47
+        if (folder == 2 && !ttf_font_is_supported_file(item->path)) continue;
+#endif
         item->is_dir = is_dir;
         ++s_count;
     }
@@ -462,7 +469,17 @@ static int count_root(int folder) {
     if (!dir) return 0;
     int count = 0;
     struct dirent *entry;
-    while ((entry = readdir(dir))) if (supported(folder, entry->d_name)) ++count;
+    while ((entry = readdir(dir))) {
+        if (!supported(folder, entry->d_name)) continue;
+#if KIIKO_BOARD_METALIO47
+        if (folder == 2) {
+            char full[512];
+            int n = snprintf(full, sizeof(full), "%s/%s", folder_root(folder), entry->d_name);
+            if (n < 0 || (size_t)n >= sizeof(full) || !ttf_font_is_supported_file(full)) continue;
+        }
+#endif
+        ++count;
+    }
     closedir(dir);
     return count;
 }
@@ -845,12 +862,42 @@ static void open_selected(app_ctx_t *ctx) {
     } else if (!strcasecmp(ext, ".kanki")) {
         extern const app_desc_t app_anki;
         if (app_anki_request_open(s_selected.path)) ctx->request_app = &app_anki;
+#if KIIKO_BOARD_METALIO47
+    } else if (!strcasecmp(ext, ".ttf") || !strcasecmp(ext, ".ttc")) {
+        char target[TTF_FONT_PATH_MAX];
+        strlcpy(target, s_selected.path, sizeof(target));
+        int ttc_faces = 0;
+        if (!strcasecmp(ext, ".ttc")) {
+            static char ttc_names[TTF_TTC_MAX_FACES][TTF_FONT_NAME_MAX];
+            ttc_faces = ttf_ttc_list_faces(s_selected.path, ttc_names, TTF_TTC_MAX_FACES);
+            if (ttc_faces <= 0) {
+                snprintf(s_message, sizeof(s_message), "字体合集无法加载");
+                return;
+            }
+            if (!ttf_font_format_ttc_path(s_selected.path, 0, target, sizeof(target))) {
+                snprintf(s_message, sizeof(s_message), "字体路径过长");
+                return;
+            }
+        }
+        if (ttf_font_open(target) == ESP_OK) {
+            app_settings_set_system_font_path(target);
+            app_font_activate_system();
+            if (ttc_faces > 1) {
+                snprintf(s_message, sizeof(s_message), "已设第1款，可在设置选子字体");
+            } else {
+                snprintf(s_message, sizeof(s_message), "已设为系统字体");
+            }
+        } else snprintf(s_message, sizeof(s_message), "字体无法加载");
+    } else if (!strcasecmp(ext, ".otf") || !strcasecmp(ext, ".otc")) {
+        snprintf(s_message, sizeof(s_message), "暂不支持 OTF/OTC (CFF) 字体");
+#else
     } else if (!strcasecmp(ext, ".ttf") || !strcasecmp(ext, ".otf")) {
         if (ttf_font_open(s_selected.path) == ESP_OK) {
             app_settings_set_system_font_path(s_selected.path);
             app_font_activate_system();
             snprintf(s_message, sizeof(s_message), "已设为系统字体");
         } else snprintf(s_message, sizeof(s_message), "字体无法加载");
+#endif
     } else snprintf(s_message, sizeof(s_message), "没有可用的打开方式");
 }
 

@@ -204,5 +204,18 @@ void ttf_bench_end(ttf_bench_stats_t* out);
 esp_err_t ttf_font_suspend_io(void);
 bool ttf_font_io_pending(void);
 esp_err_t ttf_font_resume_io(void);
+#define TTF_TTC_MAX_FACES 16
+/// 判断路径（可带 #index 后缀）是否为 .ttc 集合文件。
+bool ttf_font_path_is_ttc(const char *path);
+/// 将路径剥离 #index 并返回纯文件路径与子字体索引（无 #index 时 index=0）。
+void ttf_font_split_path(const char *spec, char *file_out, size_t file_cap, int *face_index_out);
+/// 拼接路径与子字体索引（如 /sdcard/fonts/msyh.ttc#1）。
+bool ttf_font_format_ttc_path(const char *file_path, int face_index, char *out, size_t cap);
+/// 判断两个字体路径是否指向同一个集合文件（忽略各自 #index 后缀）。
+bool ttf_font_same_file(const char *a, const char *b);
+/// 读取 .ttc 中所有子字体名称（UTF-8），返回子字体数量（0 表示失败或非 TTC）。
+int ttf_ttc_list_faces(const char *path, char names[][TTF_FONT_NAME_MAX], int max_faces);
+/// 检查磁盘字体文件是否为当前可加载的 TrueType 格式（排除 CFF/OTTO 与损坏文件）。
+bool ttf_font_is_supported_file(const char *path);
 #else
 #endif

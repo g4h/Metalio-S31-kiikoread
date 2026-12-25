@@ -261,6 +261,7 @@ typedef struct {
     size_t f_cache_bytes;
 #if KIIKO_BOARD_METALIO47
     bool f_preview;        ///< 临时名称预览不映射整份 glyf/gvar / transient names never map full outline tables
+    int f_ttc_index;       ///< .ttc 合集中的子字体索引（非 .ttc 为 0） / sub-font index inside a .ttc collection
 #else
 #endif
     bool f_used;           ///< 槽位已被占用 / the slot is in use
@@ -666,8 +667,16 @@ static bool is_ttf_name(const char* name) {
 
 static void font_stem(const char* path, char* out, size_t n) {
 #if KIIKO_BOARD_METALIO47
-    const char *name=font_basename(path);
-    if(!font_filename_make(name,out,n,false))snprintf(out,n,"Font-%08x",(unsigned)font_filename_hash(name));
+    char base[TTF_FONT_PATH_MAX];
+    int face_idx = 0;
+    ttf_font_split_path(path, base, sizeof(base), &face_idx);
+    const char *name = font_basename(base);
+    if (!font_filename_make(name, out, n, false))
+        snprintf(out, n, "Font-%08x", (unsigned)font_filename_hash(name));
+    if (ttf_font_path_is_ttc(base) && strcmp(base, path) != 0) {
+        size_t len = strlen(out);
+        if (len + 8 < n) snprintf(out + len, n - len, " #%d", face_idx + 1);
+    }
 #else
     const char* slash = strrchr(path, '/');
     const char* name = slash != NULL ? slash + 1 : path;
@@ -678,6 +687,294 @@ static void font_stem(const char* path, char* out, size_t n) {
     }
 #endif
 }
+
+#if KIIKO_BOARD_METALIO47
+void ttf_font_split_path(const char *spec, char *file_out, size_t file_cap, int *face_index_out) {
+    if (face_index_out) *face_index_out = 0;
+    if (!spec) {
+        if (file_out && file_cap > 0) file_out[0] = '\0';
+        return;
+    }
+    const char *slash = strrchr(spec, '/');
+    const char *hash = strrchr(spec, '#');
+    size_t copy_len = strlen(spec);
+    int idx = 0;
+    if (hash && (!slash || hash > slash) && hash[1] != '\0') {
+        const char *p = hash + 1;
+        bool all_digits = true;
+        int digits = 0;
+        long val = 0;
+        while (*p) {
+            if (*p < '0' || *p > '9' || digits >= 4) { all_digits = false; break; }
+            val = val * 10 + (*p - '0');
+            ++digits;
+            ++p;
+        }
+        if (all_digits && digits > 0 && val >= 0 && val < 1000) {
+            copy_len = (size_t)(hash - spec);
+            idx = (int)val;
+        }
+    }
+    if (file_out && file_cap > 0) {
+        if (copy_len >= file_cap) copy_len = file_cap - 1;
+        if (file_out != spec) memcpy(file_out, spec, copy_len);
+        file_out[copy_len] = '\0';
+    }
+    if (face_index_out) *face_index_out = idx;
+}
+
+bool ttf_font_path_is_ttc(const char *path) {
+    if (!path || !path[0]) return false;
+    char base[TTF_FONT_PATH_MAX];
+    ttf_font_split_path(path, base, sizeof(base), NULL);
+    size_t len = strlen(base);
+    return len > 4 && strcasecmp(base + len - 4, ".ttc") == 0;
+}
+
+bool ttf_font_format_ttc_path(const char *file_path, int face_index, char *out, size_t cap) {
+    if (!file_path || !file_path[0] || !out || cap == 0 || face_index < 0) return false;
+    char base[TTF_FONT_PATH_MAX];
+    ttf_font_split_path(file_path, base, sizeof(base), NULL);
+    int n = snprintf(out, cap, "%s#%d", base, face_index);
+    return n > 0 && (size_t)n < cap;
+}
+
+bool ttf_font_same_file(const char *a, const char *b) {
+    if (!a || !b) return false;
+    char ba[TTF_FONT_PATH_MAX], bb[TTF_FONT_PATH_MAX];
+    ttf_font_split_path(a, ba, sizeof(ba), NULL);
+    ttf_font_split_path(b, bb, sizeof(bb), NULL);
+    return strcmp(ba, bb) == 0;
+}
+
+static bool ttc_fd_read_at(int fd, uint32_t off, void *buf, size_t len) {
+    if (fd < 0 || lseek(fd, (off_t)off, SEEK_SET) < 0) return false;
+    uint8_t *p = (uint8_t *)buf;
+    size_t rem = len;
+    while (rem > 0) {
+        ssize_t got = read(fd, p, rem);
+        if (got <= 0) return false;
+        p += (size_t)got;
+        rem -= (size_t)got;
+    }
+    return true;
+}
+
+static size_t ttc_append_utf8(char *out, size_t cap, size_t pos, uint32_t cp) {
+    if (cp < 0x20 || cp == 0x7f) return pos;
+    char enc[4];
+    size_t n = 0;
+    if (cp < 0x80) {
+        enc[0] = (char)cp;
+        n = 1;
+    } else if (cp < 0x800) {
+        enc[0] = (char)(0xc0 | (cp >> 6));
+        enc[1] = (char)(0x80 | (cp & 0x3f));
+        n = 2;
+    } else if (cp < 0x10000) {
+        if (cp >= 0xd800 && cp <= 0xdfff) return pos;
+        enc[0] = (char)(0xe0 | (cp >> 12));
+        enc[1] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        enc[2] = (char)(0x80 | (cp & 0x3f));
+        n = 3;
+    } else if (cp <= 0x10ffff) {
+        enc[0] = (char)(0xf0 | (cp >> 18));
+        enc[1] = (char)(0x80 | ((cp >> 12) & 0x3f));
+        enc[2] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        enc[3] = (char)(0x80 | (cp & 0x3f));
+        n = 4;
+    }
+    if (n == 0 || pos + n >= cap) return pos;
+    memcpy(out + pos, enc, n);
+    return pos + n;
+}
+
+static int ttc_name_score(uint16_t pid, uint16_t eid, uint16_t lid, uint16_t nid) {
+    int id_score = (nid == 4) ? 300 : (nid == 1) ? 200 : (nid == 6) ? 100 : 0;
+    if (id_score == 0) return 0;
+    int plat_score = 0;
+    if (pid == 3 && (eid == 1 || eid == 10)) {
+        if (lid == 0x0804) plat_score = 60;
+        else if (lid == 0x0404 || lid == 0x0c04 || lid == 0x1004) plat_score = 50;
+        else if (lid == 0x0409) plat_score = 40;
+        else plat_score = 30;
+    } else if (pid == 0) {
+        plat_score = 25;
+    } else if (pid == 1 && eid == 0) {
+        plat_score = (lid == 0) ? 15 : 10;
+    } else {
+        return 0;
+    }
+    return id_score + plat_score;
+}
+
+static bool find_sfnt_table(
+    const uint8_t* header, size_t header_len, const char* tag,
+    uint32_t* offset, uint32_t* length
+);
+
+static bool ttc_read_name_utf8(int fd, const uint8_t *sfnt_hdr, size_t hdr_len, char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    uint32_t name_off = 0, name_len = 0;
+    if (!find_sfnt_table(sfnt_hdr, hdr_len, "name", &name_off, &name_len) || name_len < 6) {
+        return false;
+    }
+    uint8_t tbl_hdr[6];
+    if (!ttc_fd_read_at(fd, name_off, tbl_hdr, sizeof(tbl_hdr))) return false;
+    uint16_t rec_count = be16(tbl_hdr + 2);
+    uint16_t str_off = be16(tbl_hdr + 4);
+    if (str_off >= name_len) return false;
+    if (rec_count > 256) rec_count = 256;
+
+    int best_score = 0;
+    uint16_t best_pid = 0, best_len = 0, best_off = 0;
+    for (uint16_t i = 0; i < rec_count; ++i) {
+        uint32_t rec_pos = 6u + (uint32_t)i * 12u;
+        if (rec_pos + 12u > name_len) break;
+        uint8_t rec[12];
+        if (!ttc_fd_read_at(fd, name_off + rec_pos, rec, sizeof(rec))) break;
+        uint16_t pid = be16(rec + 0);
+        uint16_t eid = be16(rec + 2);
+        uint16_t lid = be16(rec + 4);
+        uint16_t nid = be16(rec + 6);
+        uint16_t slen = be16(rec + 8);
+        uint16_t soff = be16(rec + 10);
+        if (slen == 0 || (uint32_t)str_off + soff + slen > name_len) continue;
+        int score = ttc_name_score(pid, eid, lid, nid);
+        if (score > best_score) {
+            best_score = score;
+            best_pid = pid;
+            best_len = slen;
+            best_off = soff;
+        }
+    }
+    if (best_score == 0 || best_len == 0) return false;
+
+    uint8_t raw[256];
+    size_t read_len = best_len > sizeof(raw) ? sizeof(raw) : best_len;
+    if (best_pid != 1 && (read_len & 1u)) --read_len;
+    if (read_len == 0 || !ttc_fd_read_at(fd, name_off + str_off + best_off, raw, read_len)) {
+        return false;
+    }
+
+    size_t pos = 0;
+    if (best_pid == 1) {
+        for (size_t i = 0; i < read_len && pos + 1 < cap; ++i) {
+            uint8_t c = raw[i];
+            if (c >= 0x20 && c < 0x7f) out[pos++] = (char)c;
+            else if (c >= 0x80) break;
+        }
+    } else {
+        for (size_t i = 0; i + 1 < read_len; i += 2) {
+            uint32_t cp = be16(raw + i);
+            if (cp >= 0xd800 && cp <= 0xdbff && i + 3 < read_len) {
+                uint32_t low = be16(raw + i + 2);
+                if (low >= 0xdc00 && low <= 0xdfff) {
+                    cp = 0x10000u + (((cp - 0xd800u) << 10) | (low - 0xdc00u));
+                    i += 2;
+                } else {
+                    continue;
+                }
+            }
+            size_t next_pos = ttc_append_utf8(out, cap, pos, cp);
+            if (next_pos == pos && cp >= 0x20 && cp != 0x7f) break;
+            pos = next_pos;
+        }
+    }
+    while (pos > 0 && out[pos - 1] == ' ') --pos;
+    out[pos] = '\0';
+    size_t lead = 0;
+    while (out[lead] == ' ') ++lead;
+    if (lead > 0) memmove(out, out + lead, pos - lead + 1);
+    return out[0] != '\0';
+}
+
+static bool ttc_sfnt_has_glyf(int fd, uint32_t sfnt_off) {
+    uint8_t sfnt_hdr[12 + 32 * 16];
+    if (!ttc_fd_read_at(fd, sfnt_off, sfnt_hdr, 12)) return false;
+    if (memcmp(sfnt_hdr, "OTTO", 4) == 0) return false;
+    uint16_t ntables = be16(sfnt_hdr + 4);
+    if (ntables == 0) return false;
+    if (ntables > 32) ntables = 32;
+    if (!ttc_fd_read_at(fd, sfnt_off + 12u, sfnt_hdr + 12, (size_t)ntables * 16u)) return false;
+    uint32_t glyf_off = 0, glyf_len = 0;
+    return find_sfnt_table(sfnt_hdr, 12u + (size_t)ntables * 16u, "glyf", &glyf_off, &glyf_len)
+        && glyf_len > 0;
+}
+
+bool ttf_font_is_supported_file(const char *path) {
+    if (!path || !path[0]) return false;
+    char base[512];
+    ttf_font_split_path(path, base, sizeof(base), NULL);
+    if (!font_filename_supported(font_basename(base))) return false;
+    int fd = open(base, O_RDONLY);
+    if (fd < 0) return false;
+    uint8_t magic[12];
+    bool ok = false;
+    if (ttc_fd_read_at(fd, 0, magic, sizeof(magic))) {
+        if (memcmp(magic, "ttcf", 4) == 0) {
+            uint32_t num_fonts = be32(magic + 8);
+            uint32_t limit = num_fonts > TTF_TTC_MAX_FACES ? TTF_TTC_MAX_FACES : num_fonts;
+            for (uint32_t i = 0; i < limit; ++i) {
+                uint8_t off_buf[4];
+                if (!ttc_fd_read_at(fd, 12u + i * 4u, off_buf, 4)) break;
+                if (ttc_sfnt_has_glyf(fd, be32(off_buf))) {
+                    ok = true;
+                    break;
+                }
+            }
+        } else if (memcmp(magic, "OTTO", 4) != 0) {
+            ok = ttc_sfnt_has_glyf(fd, 0);
+        }
+    }
+    close(fd);
+    return ok;
+}
+
+int ttf_ttc_list_faces(const char *path, char names[][TTF_FONT_NAME_MAX], int max_faces) {
+    if (!path || !names || max_faces <= 0) return 0;
+    char base[TTF_FONT_PATH_MAX];
+    ttf_font_split_path(path, base, sizeof(base), NULL);
+    int fd = open(base, O_RDONLY);
+    if (fd < 0) return 0;
+
+    uint8_t ttc_hdr[12];
+    int found = 0;
+    if (!ttc_fd_read_at(fd, 0, ttc_hdr, sizeof(ttc_hdr)) || memcmp(ttc_hdr, "ttcf", 4) != 0) {
+        close(fd);
+        return 0;
+    }
+    uint32_t num_fonts = be32(ttc_hdr + 8);
+    if (num_fonts == 0) {
+        close(fd);
+        return 0;
+    }
+    int limit = (num_fonts > (uint32_t)max_faces) ? max_faces : (int)num_fonts;
+    bool any_truetype = false;
+    for (int i = 0; i < limit; ++i) {
+        uint8_t off_buf[4];
+        if (!ttc_fd_read_at(fd, 12u + (uint32_t)i * 4u, off_buf, 4)) break;
+        uint32_t sfnt_off = be32(off_buf);
+        uint8_t sfnt_hdr[12 + 32 * 16];
+        memset(sfnt_hdr, 0, sizeof(sfnt_hdr));
+        if (!ttc_fd_read_at(fd, sfnt_off, sfnt_hdr, 12)) break;
+        if (memcmp(sfnt_hdr, "OTTO", 4) != 0 && ttc_sfnt_has_glyf(fd, sfnt_off)) any_truetype = true;
+        uint16_t ntables = be16(sfnt_hdr + 4);
+        if (ntables > 32) ntables = 32;
+        if (ntables > 0 && !ttc_fd_read_at(fd, sfnt_off + 12u, sfnt_hdr + 12, (size_t)ntables * 16u)) {
+            break;
+        }
+        if (!ttc_read_name_utf8(fd, sfnt_hdr, 12u + (size_t)ntables * 16u,
+                                names[found], TTF_FONT_NAME_MAX)) {
+            snprintf(names[found], TTF_FONT_NAME_MAX, "子字体 %d", i + 1);
+        }
+        ++found;
+    }
+    close(fd);
+    return any_truetype ? found : 0;
+}
+#endif
 
 static int font_item_cmp(const void* a, const void* b) {
     return strcasecmp(
@@ -730,6 +1027,8 @@ int ttf_font_scan(void) {
                 if(sidecar){size_t got=fread(magic,1,4,sidecar);fclose(sidecar);
                     if(got==4&&!memcmp(magic,"\0\5\26\7",4))continue;}
             }
+            // 仅收录可实际加载的 TrueType .ttf/.ttc，过滤 CFF/OTTO 及损坏文件（且在长路径重命名之前执行）。
+            if(!ttf_font_is_supported_file(path))continue;
             // 仅原本无法保存的超长路径规范化文件名；不改字节、不覆盖任何现有文件。
             // Normalize only paths that cannot be persisted; preserve font bytes and never overwrite existing files.
             if(strlen(path)>=TTF_FONT_PATH_MAX) {
@@ -797,20 +1096,43 @@ const ttf_font_item_t* ttf_font_item(int index) {
 }
 
 static int try_open_path(const char* path) {
+#if KIIKO_BOARD_METALIO47
+    char file_only[TTF_FONT_PATH_MAX];
+    int face_idx = 0;
+    ttf_font_split_path(path, file_only, sizeof(file_only), &face_idx);
+    int fd = open(file_only, O_RDONLY);
+    if (fd >= 0) {
+        strlcpy(font_path, path, sizeof(font_path));
+        s_cur->f_ttc_index = face_idx;
+        ESP_LOGI(TAG, "using %s (face %d)", file_only, face_idx);
+    }
+    return fd;
+#else
     int fd = open(path, O_RDONLY);
     if (fd >= 0) {
         strlcpy(font_path, path, sizeof(font_path));
         ESP_LOGI(TAG, "using %s", path);
     }
     return fd;
+#endif
 }
 
 static int open_font_file(const char* preferred) {
+#if KIIKO_BOARD_METALIO47
+    if (preferred == NULL || ttf_font_path_is_builtin(preferred)) {
+        return -1;
+    }
+    char file_only[TTF_FONT_PATH_MAX];
+    ttf_font_split_path(preferred, file_only, sizeof(file_only), NULL);
+    if (is_junk_name(font_basename(file_only))) return -1;
+    return try_open_path(preferred);
+#else
     if (preferred == NULL || ttf_font_path_is_builtin(preferred)
         || is_junk_name(font_basename(preferred))) {
         return -1;
     }
     return try_open_path(preferred);
+#endif
 }
 
 const char* ttf_font_path(void) {
@@ -834,8 +1156,23 @@ const char* ttf_font_display_name(void) {
     const char* path = s_slots[TTF_FONT_SLOT_SYSTEM].f_path;
     if (ttf_font_is_builtin() || ttf_font_path_is_builtin(path)) return "思源黑体（内建）";
     if (path[0] == '\0') return "";
+#if KIIKO_BOARD_METALIO47
+    char base[TTF_FONT_PATH_MAX];
+    int face_idx = 0;
+    ttf_font_split_path(path, base, sizeof(base), &face_idx);
+    char stem[TTF_FONT_NAME_MAX];
+    font_stem(base, stem, sizeof(stem));
+    const char *loc = ttf_font_localized_name(stem);
+    if (ttf_font_path_is_ttc(base) && strcmp(base, path) != 0) {
+        snprintf(name, sizeof(name), "%s #%d", loc, face_idx + 1);
+        return name;
+    }
+    strlcpy(name, loc, sizeof(name));
+    return name;
+#else
     font_stem(path, name, sizeof(name));
     return ttf_font_localized_name(name);
+#endif
 }
 
 const char* ttf_font_localized_name(const char* stem) {
@@ -2324,6 +2661,7 @@ static void abandon_font_source(void) {
 static void unload_here(void) {
 #if KIIKO_BOARD_METALIO47
     s_cur->f_io_suspended = false;
+    s_cur->f_ttc_index = 0;
 #else
 #endif
     font_ready = false;
@@ -2363,10 +2701,50 @@ static esp_err_t load_opened_font(void) {
     io_unmap();
 
     uint8_t header[12 + 32 * 16];
+#if KIIKO_BOARD_METALIO47
+    memset(header, 0, sizeof(header));
+    uint8_t magic[12];
+    if (!file_read_at(0, magic, sizeof(magic))) {
+        abandon_font_source();
+        return ESP_FAIL;
+    }
+    uint32_t sfnt_off = 0;
+    if (memcmp(magic, "ttcf", 4) == 0) {
+        uint32_t num_fonts = be32(magic + 8);
+        int idx = s_cur->f_ttc_index;
+        if (num_fonts == 0 || idx < 0 || (uint32_t)idx >= num_fonts) {
+            ESP_LOGE(TAG, "ttc face %d out of range (%u)", idx, (unsigned)num_fonts);
+            abandon_font_source();
+            return ESP_ERR_INVALID_ARG;
+        }
+        uint8_t off_buf[4];
+        if (!file_read_at(12u + (uint32_t)idx * 4u, off_buf, 4)) {
+            abandon_font_source();
+            return ESP_FAIL;
+        }
+        sfnt_off = be32(off_buf);
+        if (!file_read_at(sfnt_off, header, 12)) {
+            abandon_font_source();
+            return ESP_FAIL;
+        }
+        uint16_t ntables = be16(header + 4);
+        if (ntables > 32) ntables = 32;
+        if (ntables > 0 && !file_read_at(sfnt_off + 12u, header + 12, (size_t)ntables * 16u)) {
+            abandon_font_source();
+            return ESP_FAIL;
+        }
+        ESP_LOGI(TAG, "ttc %s face %d/%u sfnt@%u (%u tables)",
+                 font_path, idx, (unsigned)num_fonts, (unsigned)sfnt_off, (unsigned)ntables);
+    } else if (!file_read_at(0, header, sizeof(header))) {
+        abandon_font_source();
+        return ESP_FAIL;
+    }
+#else
     if (!file_read_at(0, header, sizeof(header))) {
         abandon_font_source();
         return ESP_FAIL;
     }
+#endif
 
     font_data = build_working_font(header, sizeof(header));
     if (font_data == NULL) {
@@ -2586,6 +2964,9 @@ int ttf_font_open_mem(uint8_t* data, size_t len, const char* label) {
     font_mem = data;
     font_mem_len = (uint32_t)len;
     font_mem_owned = true;
+#if KIIKO_BOARD_METALIO47
+    s_cur->f_ttc_index = 0;
+#endif
     if (label != NULL) {
         strlcpy(font_path, label, sizeof(font_path));
     }
@@ -2615,6 +2996,9 @@ static esp_err_t open_builtin_here(void) {
     font_mem_len = (uint32_t)(builtin_ttf_end - builtin_ttf_start);
     font_mem_owned = false;
     font_fd = -1;
+#if KIIKO_BOARD_METALIO47
+    s_cur->f_ttc_index = 0;
+#endif
     strlcpy(font_path, TTF_FONT_BUILTIN, sizeof(font_path));
     ESP_LOGI(TAG, "using builtin (%u KB)", (unsigned)(font_mem_len / 1024));
     return load_opened_font();
@@ -3365,7 +3749,9 @@ esp_err_t ttf_font_resume_io(void) {
         int i=(s_cur_index+step)%TTF_FONT_SLOTS;
         ttf_slot_t *face = &s_slots[i];
         if (!face->f_io_suspended) continue;
-        int fd = open(face->f_path, O_RDONLY);
+        char file_only[TTF_FONT_PATH_MAX];
+        ttf_font_split_path(face->f_path, file_only, sizeof(file_only), NULL);
+        int fd = open(file_only, O_RDONLY);
         struct stat now;
         if (fd < 0 || fstat(fd, &now) || now.st_size != face->f_io_stat.st_size ||
             now.st_mtime != face->f_io_stat.st_mtime || lseek(fd, face->f_io_position, SEEK_SET) < 0) {

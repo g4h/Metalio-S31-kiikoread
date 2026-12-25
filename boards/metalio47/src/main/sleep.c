@@ -472,20 +472,20 @@ static void draw_lock_clock_battery(uint8_t *fb, int pct) {
     int lw = lock_land_w();
     ui_fill_rect_fast(lock_clock_bat_rect(), UI_GRAY_WHITE, fb);
     int bx = lw - 196, by = 29, bw = 44, bh = 22;
-    lock_land_fill_rect(fb, bx, by, bw, 3, 0x30);
-    lock_land_fill_rect(fb, bx, by + bh - 3, bw, 3, 0x30);
-    lock_land_fill_rect(fb, bx, by, 3, bh, 0x30);
-    lock_land_fill_rect(fb, bx + bw - 3, by, 3, bh, 0x30);
-    lock_land_fill_rect(fb, bx + bw, by + 6, 4, 10, 0x30);
+    lock_land_fill_rect(fb, bx, by, bw, 3, UI_GRAY_BLACK);
+    lock_land_fill_rect(fb, bx, by + bh - 3, bw, 3, UI_GRAY_BLACK);
+    lock_land_fill_rect(fb, bx, by, 3, bh, UI_GRAY_BLACK);
+    lock_land_fill_rect(fb, bx + bw - 3, by, 3, bh, UI_GRAY_BLACK);
+    lock_land_fill_rect(fb, bx + bw, by + 6, 4, 10, UI_GRAY_BLACK);
     if (pct >= 0) {
         int clamped = pct > 100 ? 100 : pct;
         int inner_w = ((bw - 10) * clamped + 50) / 100;
-        if (inner_w > 0) lock_land_fill_rect(fb, bx + 5, by + 5, inner_w, bh - 10, 0x30);
+        if (inner_w > 0) lock_land_fill_rect(fb, bx + 5, by + 5, inner_w, bh - 10, UI_GRAY_BLACK);
     }
     char text[12];
     if (pct >= 0) snprintf(text, sizeof(text), "%d%%", pct > 100 ? 100 : pct);
     else snprintf(text, sizeof(text), "--%%");
-    draw_clock_mini_text(fb, lw - 140, 30, 3, text, 0x30);
+    draw_clock_mini_text(fb, lw - 140, 30, 3, text, UI_GRAY_BLACK);
 }
 
 static void draw_lock_clock_reading_total(uint8_t *fb, uint64_t total_sec) {
@@ -587,8 +587,13 @@ static bool lock_clock_present_delta(EpdiyHighlevelState *hl) {
         dirty = has_dirty ? ui_rect_union(dirty, dr) : dr;
         has_dirty = true;
     }
-    int bat = pmu_battery_percent(read_pico_pmu_get());
+    const pmu_snapshot_t *pmu = read_pico_pmu_get();
+    int bat = pmu_battery_percent(pmu);
     if (bat != s_lock_clock_bat) {
+        ESP_LOGI(TAG, "lock clock bat=%d (prev=%d) mv=%u soc_pm=%u valid=%u",
+                 bat, s_lock_clock_bat, pmu ? (unsigned)pmu->battery_mv : 0u,
+                 pmu ? (unsigned)pmu->soc_permille : 0u,
+                 (pmu && (pmu->flags & PMU_STATUS_BATTERY_VALID)) ? 1u : 0u);
         draw_lock_clock_battery(fb, bat);
         EpdRect br = lock_clock_bat_rect();
         dirty = has_dirty ? ui_rect_union(dirty, br) : br;
@@ -637,11 +642,11 @@ static void lock_resume_service(void) {
     if(read_pico_sd_get_info(&info)==ESP_ERR_NOT_FINISHED)return;
     if(!info.mounted){s_boot_lock_hl=NULL;return;}
     uint8_t *fb=epd_hl_get_framebuffer(hl);
-    bool restored=lock_screen_restore(fb);
+    uint8_t style=app_settings_lock_style();
+    bool restored=(style==4)?false:lock_screen_restore(fb);
     if(!restored && !s_boot_lock_draw)return;
     s_boot_lock_hl=NULL;
     if(!restored) {
-        uint8_t style=app_settings_lock_style();
         if(style==3)return;
         epd_hl_set_all_white(hl);
         app_lock_font_t saved;app_font_begin_lock(&saved);
@@ -772,6 +777,7 @@ app_wake_source_t app_light_sleep_wait_timed(sc7a20h_handle_t acc,uint32_t timeo
     if (!(book_cover_jobs_quiesce(2000) && ui_avatar_quiesce(2000))) return APP_WAKE_TIMEOUT;
     const int64_t start=esp_timer_get_time();
     if (s_lock_clock_entered_us == 0) s_lock_clock_entered_us = start;
+    read_pico_pmu_stats_set_active(false);
     const int64_t deadline=timeout_ms?start+(int64_t)timeout_ms*1000:0;
     bool pickup=acc && app_settings_pickup_wake();
     sc7a20h_sample_t last={0}; bool last_valid=false;
@@ -865,7 +871,10 @@ app_wake_source_t app_light_sleep_wait_timed(sc7a20h_handle_t acc,uint32_t timeo
     }
     lock_hint_finish(wake!=APP_WAKE_KEY);
     if(pickup) (void)sc7a20h_shared_irq_idle(acc);
-    if (wake != APP_WAKE_TIMEOUT) metalio_frontlight_restore();
+    if (wake != APP_WAKE_TIMEOUT) {
+        metalio_frontlight_restore();
+        read_pico_pmu_stats_set_active(true);
+    }
     app_settings_set_last_wake((uint8_t)(wake==APP_WAKE_TIMEOUT?APP_WAKE_NONE:wake));
     ESP_LOGI(TAG,"S31 retained lock exit cause=%u elapsed_ms=%lld irq=%d",(unsigned)wake,
         (long long)((esp_timer_get_time()-start)/1000),read_pico_ioe_int_level());
@@ -933,6 +942,7 @@ static esp_err_t lock_power_off_parked(void) {
     }
     if(rtc!=ESP_OK) ESP_LOGW(TAG,"S31 parked off RTC: %s; keep existing time",esp_err_to_name(rtc));
     if(metalio_usb_blocks_sleep() || metalio_confirm_power_key())return ESP_ERR_INVALID_STATE;
+    read_pico_pmu_stats_flush();
     metalio_frontlight(0,50);
     metalio_poweroff();
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -1152,6 +1162,7 @@ static esp_err_t lock_power_off(void) {
         keys_paused=err==ESP_OK;
     }
     if(err==ESP_OK) {
+        read_pico_pmu_stats_flush();
         metalio_haptic_stop();
         metalio_frontlight(0,50);epd_poweroff();
         metalio_poweroff();
@@ -1217,6 +1228,7 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
         if(err==ESP_OK && (metalio_usb_blocks_sleep() || read_pico_ioe_int_level()==0)) err=ESP_ERR_INVALID_STATE;
         if(err==ESP_OK) { rails_cut=true;err=metalio_sleep_cut_rails(&saved_rails); }
         if(err==ESP_OK) {
+            read_pico_pmu_stats_flush();
             metalio_hold_for_deep_sleep();
             esp_deep_sleep_start();
         }
@@ -1256,6 +1268,7 @@ esp_err_t app_sync_time_to_pmu(void) {
 
 void app_restart_host(void) {
     (void)app_sync_time_to_pmu();
+    read_pico_pmu_stats_flush();
     ttf_font_open_builtin(); (void)read_pico_sd_sync();
     metalio_haptic_stop(); metalio_frontlight(0,50); epd_poweroff(); esp_restart();
 }
@@ -1465,12 +1478,14 @@ void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h
     if (!lock_pin_enabled()) {
         if(pico_boot_has_resume() || pico_boot_lock_pending()) {
             pico_boot_ready();pico_boot_hold_resume();
-            // 硬件上电且开机时确实采样到电源键按下（长按开机）就直接恢复，不再走单击/双击短按门禁；
-            // 其他复位（软件复位、未确认的深睡唤醒）仍保留解锁门禁，密码验证不受影响。
-            // A hardware power-on with a confirmed power-key press at boot (long-press boot) restores
-            // directly and skips the single/double-click gate; other resets keep the gate and PIN
-            // verification is unaffected.
-            if(!s_boot_power_on || !metalio_boot_power_key()) {
+            // 硬件上电且（采样到电源键按下 或 无密码+单击解锁模式）就直接恢复，不再走短按门禁；
+            // 其他复位（软件复位、未确认的深睡唤醒）、双击模式及密码验证不受影响。
+            // A hardware power-on with a confirmed power-key press, or in single-press/no-PIN mode
+            // (so a quick power-on tap released before HW init doesn't require a second press),
+            // restores directly; other resets, double-click mode, and PIN verification keep the gate.
+            const bool direct_poweron = s_boot_power_on &&
+                (metalio_boot_power_key() || app_settings_wake_presses() == 1);
+            if (!direct_poweron) {
                 // 深睡的已确认单击沿用本次唤醒，不要求用户再按一次。/ Consume the confirmed single deep-wake key without requiring another press.
                 if(s_boot_power_wake && metalio_boot_power_key() && app_settings_wake_presses()==1)
                     read_pico_pmu_latch_power_wakeup();

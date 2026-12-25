@@ -228,6 +228,20 @@ void read_pico_pmu_keys_resume(void);
 void read_pico_pmu_latch_power_wakeup(void);
 /// 设置 CX25601N 充电电流档位（500 / 1000 / 1500 mA，同步更新 IINDPM）。
 esp_err_t read_pico_pmu_set_charge_current_ma(uint32_t ma);
+typedef struct {
+    bool valid;              ///< 是否已记录过充满电基准
+    bool rtc_valid;          ///< 当前 RTC 与上次充满 RTC 是否均有效且未倒退
+    uint32_t last_full_utc;  ///< 上次充满电的 Unix 时间戳
+    uint32_t total_sec;      ///< 距上次充满电总经过秒数（当前 RTC - 上次充满 RTC）
+    uint32_t active_sec;     ///< 距上次充满电累计使用秒数（未锁屏、非休眠）
+    bool charging;           ///< 当前是否处于充电中
+} pmu_battery_stats_t;
+/// 获取自上次充满电以来的续航统计（使用时长与总经过时间）。
+bool read_pico_pmu_get_battery_stats(pmu_battery_stats_t *out);
+/// 切换活跃使用状态（进入锁屏/休眠传 false，解锁传 true）并结算当前段时长。
+void read_pico_pmu_stats_set_active(bool active);
+/// 在关机或重启前立即结算并强制保存续航统计到 NVS。
+void read_pico_pmu_stats_flush(void);
 #else
 /// 开机证据只能消费一次。/ Boot evidence is consumed once.
 bool read_pico_pmu_take_boot_short_press(void);

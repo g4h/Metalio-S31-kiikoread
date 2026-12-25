@@ -31,6 +31,9 @@ static off_t s_rejected_size;
 #if KIIKO_BOARD_METALIO47
 static int64_t s_rejected_retry_us;
 static unsigned s_rejected_attempts;
+// 异常启动保护只在自动恢复阶段强制内建字体；用户手动确认的阅读字体不再被周期重试覆盖。
+// Abnormal-start protection forces the built-in face only for automatic recovery; periodic retries must not undo a manually confirmed reader face.
+static bool s_reader_selection_confirmed;
 #endif
 static bool font_file(const char *path, struct stat *st) {
     return path && stat(path, st) == 0 && S_ISREG(st->st_mode) && st->st_size > 0;
@@ -131,7 +134,12 @@ bool app_font_activate_reading(void) {
     s_reading = true;
     ttf_set_stroke_adjust_fine(app_settings_book_weight_fine());
     ttf_set_antialias(app_settings_book_antialias());
-    const char* saved = pico_boot_recovery() ? TTF_FONT_BUILTIN : app_settings_font_path();
+#if KIIKO_BOARD_METALIO47
+    const bool force_builtin = pico_boot_recovery() && !s_reader_selection_confirmed;
+#else
+    const bool force_builtin = pico_boot_recovery();
+#endif
+    const char* saved = force_builtin ? TTF_FONT_BUILTIN : app_settings_font_path();
     bool changed = activate(ttf_font_path_is_builtin(saved) ? TTF_FONT_BUILTIN : saved);
     ui_text_set_system_font(false);
     ui_text_set_system_scale(false);
@@ -143,6 +151,12 @@ bool app_font_retry_active(void) {
     return s_reading ? app_font_activate_reading() : app_font_activate_system();
 }
 #if KIIKO_BOARD_METALIO47
+void app_font_note_reader_selection(void) {
+    s_reader_selection_confirmed = true;
+    s_rejected[0] = 0;
+    s_rejected_attempts = 0;
+    s_rejected_retry_us = 0;
+}
 bool app_font_recover_media(void) {
     s_rejected[0] = 0;
     s_rejected_attempts = 0;
@@ -169,7 +183,7 @@ void app_font_end_lock(const app_lock_font_t *saved) {
     const char *restore=saved->path;
     // 暂时退回内建不能覆盖阅读意图；锁屏前未加载成功的TF字体在解锁时再尝试。
     // A temporary built-in fallback does not replace reader intent; retry the selected TF face on unlock.
-    if (pico_boot_recovery()) restore=TTF_FONT_BUILTIN;
+    if (pico_boot_recovery() && !s_reader_selection_confirmed) restore=TTF_FONT_BUILTIN;
     else if(s_reading && ttf_font_path_is_builtin(restore)) restore=app_settings_font_path();
     if(ttf_font_path_is_builtin(restore)) restore=TTF_FONT_BUILTIN;
     if ((ttf_font_path_is_builtin(restore)||read_pico_sd_io_ready()) &&

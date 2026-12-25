@@ -8,7 +8,7 @@
 
 static inline bool font_filename_supported(const char *name) {
     size_t n=name?strlen(name):0;
-    return n>4 && (!strcasecmp(name+n-4,".ttf") || !strcasecmp(name+n-4,".otf"));
+    return n>4 && (!strcasecmp(name+n-4,".ttf") || !strcasecmp(name+n-4,".ttc"));
 }
 static inline uint32_t font_filename_hash(const char *name) {
     uint32_t hash=2166136261u;

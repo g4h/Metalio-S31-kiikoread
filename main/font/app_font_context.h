@@ -21,6 +21,9 @@ bool app_font_activate_system(void);
 bool app_font_activate_reading(void);
 bool app_font_retry_active(void);
 #if KIIKO_BOARD_METALIO47
+/// 用户已手动确认阅读字体：本次异常启动不再强制回退内建字体，也不覆盖保存的选择。
+/// A manually confirmed reader face lifts the built-in override for this abnormal-start session without changing the saved choice.
+void app_font_note_reader_selection(void);
 /// Clear transient file rejection after manual remount; abnormal-boot protection still applies.
 bool app_font_recover_media(void);
 #endif

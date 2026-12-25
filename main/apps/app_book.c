@@ -2959,6 +2959,97 @@ static EpdRect reader_font_pick_rect(int slot) {
                      reader_font_picker_top()+(large?150:131)+(slot/columns)*146,
                      large?298:180,126};
 }
+#if KIIKO_BOARD_METALIO47
+#define READER_TTC_PAGE_ROWS 6
+static bool s_reader_ttc_open;
+static char s_reader_ttc_file[TTF_FONT_PATH_MAX];
+static char s_reader_ttc_names[TTF_TTC_MAX_FACES][TTF_FONT_NAME_MAX];
+static int s_reader_ttc_count;
+static int s_reader_ttc_page;
+static void reader_ttc_picker_layout(EpdRect *card, int *list_y, int *row_h, int *vis_rows, bool *has_pager) {
+    bool pager = s_reader_ttc_count > READER_TTC_PAGE_ROWS;
+    int rows = pager ? READER_TTC_PAGE_ROWS : (s_reader_ttc_count > 0 ? s_reader_ttc_count : 1);
+    int rh = 78;
+    int header_h = 84;
+    int footer_h = pager ? 72 : 18;
+    int h = header_h + rows * rh + footer_h;
+    int y = 610 - h / 2;
+    if (y < 180) y = 180;
+    if (y + h > 1066) y = 1066 - h;
+    *card = (EpdRect){64, y, 556, h};
+    *list_y = y + header_h;
+    *row_h = rh;
+    *vis_rows = rows;
+    *has_pager = pager;
+}
+static EpdRect reader_ttc_close_btn(EpdRect card) {
+    return (EpdRect){card.x + card.width - 104, card.y + 20, 80, 44};
+}
+static EpdRect reader_ttc_page_btn(EpdRect card, bool next) {
+    int y = card.y + card.height - 58;
+    return (EpdRect){next ? card.x + card.width - 124 : card.x + 24, y, 100, 42};
+}
+static void draw_reader_ttc_picker(uint8_t *fb) {
+    if (!s_reader_ttc_open || s_reader_ttc_count <= 0) return;
+    EpdRect card;
+    int list_y = 0, row_h = 0, vis_rows = 0;
+    bool has_pager = false;
+    reader_ttc_picker_layout(&card, &list_y, &row_h, &vis_rows, &has_pager);
+    ui_fill_round_rect(fb, (EpdRect){card.x + 8, card.y + 8, card.width, card.height}, 24, UI_GRAY_BLACK);
+    ui_fill_round_rect(fb, card, 24, UI_GRAY_WHITE);
+    ui_draw_round_rect(fb, card, 24, UI_GRAY_BLACK);
+    ui_draw_round_rect(fb, (EpdRect){card.x + 1, card.y + 1, card.width - 2, card.height - 2}, 23, UI_GRAY_BLACK);
+    ui_text_fixed_vc(fb, card.x + 28, card.y + 42, 26, "选择合集中的子字体", EPD_DRAW_ALIGN_LEFT, false);
+    EpdRect close_btn = reader_ttc_close_btn(card);
+    ui_draw_round_rect(fb, close_btn, 14, UI_GRAY_BLACK);
+    ui_text_fixed_vc(fb, close_btn.x + close_btn.width / 2, close_btn.y + close_btn.height / 2,
+                     20, "取消", EPD_DRAW_ALIGN_CENTER, false);
+    epd_draw_line(card.x + 20, list_y - 2, card.x + card.width - 20, list_y - 2, 0xc0, fb);
+    const char *selected = ttf_font_path();
+    int start = s_reader_ttc_page * READER_TTC_PAGE_ROWS;
+    int end = start + vis_rows;
+    if (end > s_reader_ttc_count) end = s_reader_ttc_count;
+    for (int i = start; i < end; ++i) {
+        int slot = i - start;
+        int ry = list_y + slot * row_h;
+        int cy = ry + row_h / 2;
+        char candidate[TTF_FONT_PATH_MAX];
+        bool active = ttf_font_format_ttc_path(s_reader_ttc_file, i, candidate, sizeof(candidate)) &&
+                      strcmp(selected, candidate) == 0;
+        if (slot > 0 && !active) {
+            epd_draw_line(card.x + 28, ry, card.x + card.width - 28, ry, 0xd0, fb);
+        }
+        char label[TTF_FONT_NAME_MAX + 8];
+        snprintf(label, sizeof(label), "%d. %s", i + 1, s_reader_ttc_names[i]);
+        fit_fixed_text(label, 24, card.width - 108);
+        if (active) {
+            ui_fill_round_rect(fb, (EpdRect){card.x + 18, ry + 5, card.width - 36, row_h - 10}, 14, UI_GRAY_BLACK);
+            ui_text_fixed_vc(fb, card.x + 36, cy, 24, label, EPD_DRAW_ALIGN_LEFT, true);
+            epd_fill_circle(card.x + card.width - 44, cy, 7, UI_GRAY_WHITE, fb);
+        } else {
+            ui_text_fixed_vc(fb, card.x + 36, cy, 24, label, EPD_DRAW_ALIGN_LEFT, false);
+            epd_draw_circle(card.x + card.width - 44, cy, 7, UI_GRAY_BLACK, fb);
+        }
+    }
+    if (has_pager) {
+        int pages = (s_reader_ttc_count + READER_TTC_PAGE_ROWS - 1) / READER_TTC_PAGE_ROWS;
+        EpdRect prev_btn = reader_ttc_page_btn(card, false);
+        EpdRect next_btn = reader_ttc_page_btn(card, true);
+        bool can_prev = s_reader_ttc_page > 0;
+        bool can_next = s_reader_ttc_page + 1 < pages;
+        ui_draw_round_rect(fb, prev_btn, 12, can_prev ? UI_GRAY_BLACK : 0xb0);
+        ui_text_fixed_vc(fb, prev_btn.x + prev_btn.width / 2, prev_btn.y + prev_btn.height / 2,
+                         19, "上一页", EPD_DRAW_ALIGN_CENTER, false);
+        ui_draw_round_rect(fb, next_btn, 12, can_next ? UI_GRAY_BLACK : 0xb0);
+        ui_text_fixed_vc(fb, next_btn.x + next_btn.width / 2, next_btn.y + next_btn.height / 2,
+                         19, "下一页", EPD_DRAW_ALIGN_CENTER, false);
+        char pbuf[32];
+        snprintf(pbuf, sizeof(pbuf), "%d / %d", s_reader_ttc_page + 1, pages);
+        ui_text_fixed_vc(fb, card.x + card.width / 2, prev_btn.y + prev_btn.height / 2,
+                         19, pbuf, EPD_DRAW_ALIGN_CENTER, false);
+    }
+}
+#endif
 static void draw_font_picker(uint8_t* fb) {
     const int top = reader_font_picker_top();
     draw_sheet(fb, top, "字体");
@@ -2982,7 +3073,12 @@ static void draw_font_picker(uint8_t* fb) {
     for (int slot = 0; slot < BOOK_FONT_PAGE && start + slot < count; ++slot) {
         const ttf_font_item_t* item = ttf_font_item(start + slot);
         EpdRect card = reader_font_pick_rect(slot);
+#if KIIKO_BOARD_METALIO47
+        bool is_ttc = ttf_font_path_is_ttc(item->path);
+        bool selected = is_ttc ? ttf_font_same_file(active, item->path) : !strcmp(active, item->path);
+#else
         bool selected = !strcmp(active, item->path);
+#endif
         ui_fill_round_rect(fb, card, 18, selected ? 0xc2 : 0xe4);
         ui_draw_control_frame(fb, card, 18, selected ? 0x48 : 0x98);
         char label[TTF_FONT_NAME_MAX];
@@ -2999,6 +3095,11 @@ static void draw_font_picker(uint8_t* fb) {
             fit_fixed_text(label, ui_text_effective_px(25), card.width - 32);
             ui_text_box(fb,ui_inset_rect(card,16),25,label,EPD_DRAW_ALIGN_CENTER,false);
         }
+#if KIIKO_BOARD_METALIO47
+        if (is_ttc) {
+            ui_text_fixed_vc(fb, card.x + 14, card.y + 20, 15, "合集", EPD_DRAW_ALIGN_LEFT, false);
+        }
+#endif
         if (selected) epd_fill_circle(card.x+card.width-22,card.y+22,7,UI_GRAY_BLACK,fb);
     }
 #if KIIKO_BOARD_METALIO47
@@ -3010,6 +3111,9 @@ static void draw_font_picker(uint8_t* fb) {
     // Observe the actual reader face after name previews have restored it.
     reader_font_choice_finish();
     if (!count) reader_panel_text_vc(fb, 342, 780, 24, "所选字体目录中没有可用字体", EPD_DRAW_ALIGN_CENTER, false);
+#if KIIKO_BOARD_METALIO47
+    if (s_reader_ttc_open) draw_reader_ttc_picker(fb);
+#endif
 }
 
 static EpdRect reader_font_recovery_button(int index) {
@@ -6204,6 +6308,7 @@ static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item
         s_page = book_layout_page_for_offset(off);
         copy_text(s_font_path, sizeof(s_font_path), item->path);
         s_reader_notice[0] = 0;
+        app_font_note_reader_selection();
         ESP_LOGI(TAG, "reader font selected: %s recovery=%d", item->path, pico_boot_recovery());
     } else {
 #else
@@ -6814,13 +6919,50 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
     if (s_reader_panel == READER_PANEL_FONT_PICKER) {
         const int top = reader_font_picker_top();
         if (y < top + 112) {
+#if KIIKO_BOARD_METALIO47
+            s_reader_ttc_open = false;
+#endif
             s_reader_panel = READER_PANEL_FONT_SETTINGS;
             return APP_REDRAW_PAGE;
         }
         int count = ttf_font_count(), start = s_font_page * BOOK_FONT_PAGE;
         for (int slot = 0; slot < BOOK_FONT_PAGE && start + slot < count; ++slot) {
             EpdRect card = reader_font_pick_rect(slot);
-            if (ui_rect_hit(card, x, y)) return select_reading_font_item(ctx, ttf_font_item(start + slot));
+            if (!ui_rect_hit(card, x, y)) continue;
+            const ttf_font_item_t *item = ttf_font_item(start + slot);
+#if KIIKO_BOARD_METALIO47
+            if (item && ttf_font_path_is_ttc(item->path)) {
+                int found = ttf_ttc_list_faces(item->path, s_reader_ttc_names, TTF_TTC_MAX_FACES);
+                if (found <= 0) {
+                    copy_text(s_reader_notice, sizeof(s_reader_notice), "字体合集读取失败");
+                    s_reader_notice_until = esp_timer_get_time() / 1000 + 2200;
+                    return APP_REDRAW_PAGE;
+                }
+                if (found == 1) {
+                    ttf_font_item_t picked = *item;
+                    if (!ttf_font_format_ttc_path(item->path, 0, picked.path, sizeof(picked.path))) {
+                        copy_text(s_reader_notice, sizeof(s_reader_notice), "字体路径过长");
+                        s_reader_notice_until = esp_timer_get_time() / 1000 + 2200;
+                        return APP_REDRAW_PAGE;
+                    }
+                    return select_reading_font_item(ctx, &picked);
+                }
+                copy_text(s_reader_ttc_file, sizeof(s_reader_ttc_file), item->path);
+                s_reader_ttc_count = found;
+                s_reader_ttc_page = 0;
+                const char *cur = ttf_font_path();
+                if (ttf_font_same_file(cur, item->path)) {
+                    int cur_idx = 0;
+                    ttf_font_split_path(cur, NULL, 0, &cur_idx);
+                    if (cur_idx >= 0 && cur_idx < found) {
+                        s_reader_ttc_page = cur_idx / READER_TTC_PAGE_ROWS;
+                    }
+                }
+                s_reader_ttc_open = true;
+                return APP_REDRAW_PAGE;
+            }
+#endif
+            return select_reading_font_item(ctx, item);
         }
         return APP_REDRAW_NONE;
     }
@@ -7929,6 +8071,48 @@ static app_redraw_t reader_font_recovery_gesture(app_ctx_t *ctx, const ui_gestur
     }
     return APP_REDRAW_NONE;
 }
+#if KIIKO_BOARD_METALIO47
+static app_redraw_t reader_ttc_picker_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
+    if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+    EpdRect card;
+    int list_y = 0, row_h = 0, vis_rows = 0;
+    bool has_pager = false;
+    reader_ttc_picker_layout(&card, &list_y, &row_h, &vis_rows, &has_pager);
+    if (!ui_rect_hit(card, ev->x0, ev->y0) ||
+        ui_rect_hit(reader_ttc_close_btn(card), ev->x0, ev->y0)) {
+        s_reader_ttc_open = false;
+        return APP_REDRAW_PAGE;
+    }
+    if (has_pager) {
+        int pages = (s_reader_ttc_count + READER_TTC_PAGE_ROWS - 1) / READER_TTC_PAGE_ROWS;
+        if (ui_rect_hit(reader_ttc_page_btn(card, false), ev->x0, ev->y0)) {
+            if (s_reader_ttc_page > 0) { --s_reader_ttc_page; return APP_REDRAW_PAGE; }
+            return APP_REDRAW_NONE;
+        }
+        if (ui_rect_hit(reader_ttc_page_btn(card, true), ev->x0, ev->y0)) {
+            if (s_reader_ttc_page + 1 < pages) { ++s_reader_ttc_page; return APP_REDRAW_PAGE; }
+            return APP_REDRAW_NONE;
+        }
+    }
+    int start = s_reader_ttc_page * READER_TTC_PAGE_ROWS;
+    for (int slot = 0; slot < vis_rows && start + slot < s_reader_ttc_count; ++slot) {
+        EpdRect row_box = {card.x + 12, list_y + slot * row_h, card.width - 24, row_h};
+        if (!ui_rect_hit(row_box, ev->x0, ev->y0)) continue;
+        ttf_font_item_t picked;
+        memset(&picked, 0, sizeof(picked));
+        copy_text(picked.name, sizeof(picked.name), s_reader_ttc_names[start + slot]);
+        if (!ttf_font_format_ttc_path(s_reader_ttc_file, start + slot, picked.path, sizeof(picked.path))) {
+            s_reader_ttc_open = false;
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "字体路径过长");
+            s_reader_notice_until = esp_timer_get_time() / 1000 + 2200;
+            return APP_REDRAW_PAGE;
+        }
+        s_reader_ttc_open = false;
+        return select_reading_font_item(ctx, &picked);
+    }
+    return APP_REDRAW_NONE;
+}
+#endif
 static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
     if (s_view == READING && s_reader_panel == READER_PANEL_FONT_RECOVERY)
         return reader_font_recovery_gesture(ctx, ev);
@@ -7937,6 +8121,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
         app_redraw_t redraw=ui_online_fonts_gesture(&s_online_fonts,ev);
         if(s_online_fonts.closed){online_font_cancel_join();ttf_font_scan();s_font_page=0;s_reader_panel=READER_PANEL_FONT_PICKER;}
         return redraw;
+    }
+    if (s_view == READING && s_reader_panel == READER_PANEL_FONT_PICKER && s_reader_ttc_open) {
+        return reader_ttc_picker_gesture(ctx, ev);
     }
     if(s_view==READING&&s_reader_panel==READER_PANEL_FONT_PICKER&&ev->type==UI_GESTURE_TAP&&
        ui_rect_hit(ui_online_fonts_entry_rect(reader_font_picker_top()+12),ev->x0,ev->y0)){
@@ -8200,6 +8387,10 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
 #if KIIKO_BOARD_METALIO47
     if(s_reader_panel==READER_PANEL_ONLINE_FONTS){
         ui_online_fonts_close(&s_online_fonts);ttf_font_scan();s_font_page=0;s_reader_panel=READER_PANEL_FONT_PICKER;return APP_REDRAW_PAGE;
+    }
+    if (s_reader_panel == READER_PANEL_FONT_PICKER && s_reader_ttc_open) {
+        s_reader_ttc_open = false;
+        return APP_REDRAW_PAGE;
     }
 #endif
     reader_indent_hold_cancel();
@@ -8585,6 +8776,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
 }
 static void before_lock(app_ctx_t* ctx) {
 #if KIIKO_BOARD_METALIO47
+    s_reader_ttc_open = false;
     if(s_reader_panel==READER_PANEL_ONLINE_FONTS){ui_online_fonts_close(&s_online_fonts);ttf_font_scan();s_font_page=0;s_reader_panel=READER_PANEL_FONT_PICKER;}
     s_chapter_warm_done=false;
     // Sleep joins/cancels the worker; a subsequent wake may retry a cold cover.

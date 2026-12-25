@@ -4,9 +4,9 @@
 
 [English](README.en.md) · [官网刷机](https://burner.cloudzao.com/zh/registry)
 
-## 当前版本特性（v1.0.5）
+## 当前版本特性（v1.0.6）
 
-基于上游 `wegooo-cell/Metalio-S31-kiikoread` 定制增强，新增离线 Anki 背单词、MOBI/AZW3 电子书支持、BQ27220 硬件电量计 + CX25601N 4.4V 充电管理、多维度续航优化与现代卡片风 UI 重构（`v1.0.5` 移植官方 4.4V 充电配置与 BQ27220 芯片电量计、新增充电电流档位调节、修复锁屏时钟浅睡异常耗电与按位局部刷新）：
+基于上游 `wegooo-cell/Metalio-S31-kiikoread` 定制增强，新增离线 Anki 背单词、MOBI/AZW3 电子书支持、BQ27220 硬件电量计 + CX25601N 4.4V 充电管理、多维度续航优化与现代卡片风 UI 重构（`v1.0.6` 新增 `.ttc` 合集字体与子字体选择弹窗、字体列表仅显示可加载的 `.ttf/.ttc`、电源页新增「距上次充满 / 使用时长」续航统计，并修复冷启动解锁与锁屏时钟电量显示一致性）：
 
 - **现代卡片风全套 UI 重构**：
   - 首页、纯文字书架、Anki 背单词、系统设置统一升级为 `16~24px` 圆角 2px 描边卡片 + 高对比度胶囊徽章与实黑主按钮；纯文字书架新增格式标签与进度条，并跳过慢速封面擦屏以实现秒开。
@@ -35,11 +35,11 @@
 
 > **前提条件**：设备当前已经刷好兼容的 **kiikoread Metalio S31 底包**。如果你目前还是 Metalio 官方原厂固件，请先通过 [云造固件仓库](https://burner.cloudzao.com/zh/registry) 或四件套完整线刷一次进入 Anki&Read 系统，**切勿直接把单个应用 `.bin` 写入 `0x0`**。
 
-1. **下载升级包**：从本仓库 [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) 下载 `Metalio-S31-update.bin`（若下载的是 `kiikoread-metalio47-1.0.5.bin`，请将其重命名为 `Metalio-S31-update.bin`；若从官方原厂固件首次刷入，请使用 Release 中的 `anki-read-metalio47-1.0.5-merged-0x0.bin` 按 `0x0` 刷入）。
+1. **下载升级包**：从本仓库 [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) 下载 `Metalio-S31-update.bin`（若下载的是 `kiikoread-metalio47-1.0.6.bin`，请将其重命名为 `Metalio-S31-update.bin`；若从官方原厂固件首次刷入，请使用 Release 中的 `anki-read-metalio47-1.0.6-merged-0x0.bin` 按 `0x0` 刷入）。
 2. **拷贝到 TF 卡根目录**：将 `Metalio-S31-update.bin` 直接放在 TF 卡根目录（路径为 `/sdcard/Metalio-S31-update.bin`，不要放进子文件夹）。
 3. **插入设备**：确保电量充足（建议 > 30%），将 TF 卡插回设备。
 4. **进入系统升级**：在设备桌面打开 **设置 → 系统升级 → TF 卡升级**（如未立即识别到版本，点击 **重新检查 TF 卡**）。
-5. **确认写入**：看到识别出的目标版本号（如 `1.0.5`）后，点击 **安装 TF 卡升级包**，再点击 **确认 TF 卡升级**。
+5. **确认写入**：看到识别出的目标版本号（如 `1.0.6`）后，点击 **安装 TF 卡升级包**，再点击 **确认 TF 卡升级**。
 6. **等待自动重启**：刷写约需数十秒，期间**请勿断电或拔卡**，写入校验完成后会自动重启进入新系统。卡刷不会清除书籍、字体、背单词进度（`.kprog`）和现有设置。
 
 ### 如何自己制作 Anki 词库（.kanki）与存放位置

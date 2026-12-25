@@ -4,9 +4,9 @@ Custom reading and offline flashcard firmware adapted from open-source kiikoread
 
 [简体中文](README.md) · [Web installer](https://burner.cloudzao.com/zh/registry)
 
-## Features & Enhancements (v1.0.5)
+## Features & Enhancements (v1.0.6)
 
-Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, MOBI/AZW3 support, BQ27220 hardware gauge + CX25601N 4.4V charging management, battery-life optimizations, and a Modern Card UI refresh (`v1.0.5` ports official 4.4V charging & BQ27220 chip SOC, adds selectable charge current, and fixes lock-clock standby drain with per-digit partial refresh):
+Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, MOBI/AZW3 support, BQ27220 hardware gauge + CX25601N 4.4V charging management, battery-life optimizations, and a Modern Card UI refresh (`v1.0.6` adds `.ttc` TrueType collection support with a sub-font picker popup, filters font lists to loadable `.ttf/.ttc` files only, adds "Since full charge / Screen-on usage" stats under Power & Safety, and fixes cold-boot unlock & lock-clock battery display consistency):
 
 - **Modern Card UI Refresh**:
   - Unified Home, Pure-Text Bookshelf, Anki, and Settings around crisp `16–24px` rounded 2px bordered cards, capsule status pills, and solid-black primary CTAs; pure-text bookshelf cards show format pills and progress bars while skipping slow cover wipes for fast opening.
@@ -35,11 +35,11 @@ Built on top of upstream `wegooo-cell/Metalio-S31-kiikoread` with offline Anki, 
 
 > **Prerequisite**: Your device must already have a compatible **kiikoread Metalio S31 base** installed. If you are still on stock vendor firmware, install Anki&Read first via the [CloudZao Burner Registry](https://burner.cloudzao.com/zh/registry) or a full 4-file serial flash — **never flash a single application `.bin` to `0x0`**.
 
-1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-1.0.5.bin` to `Metalio-S31-update.bin`; for first-time flashing from stock vendor firmware, use `anki-read-metalio47-1.0.5-merged-0x0.bin` at `0x0`).
+1. **Download the update binary**: Download `Metalio-S31-update.bin` from [Releases](https://github.com/g4h/Metalio-S31-kiikoread/releases) (or rename `kiikoread-metalio47-1.0.6.bin` to `Metalio-S31-update.bin`; for first-time flashing from stock vendor firmware, use `anki-read-metalio47-1.0.6-merged-0x0.bin` at `0x0`).
 2. **Copy to TF card root**: Place `Metalio-S31-update.bin` in the root directory of your TF card (`/sdcard/Metalio-S31-update.bin`, not inside a subfolder).
 3. **Insert TF card**: Ensure sufficient battery (> 30% recommended) and insert the TF card into the device.
 4. **Open System Update**: On the device, go to **Settings → System Update → TF Card Update** (tap **Re-check TF card** if not detected immediately).
-5. **Confirm install**: Once the target version (e.g. `1.0.5`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
+5. **Confirm install**: Once the target version (e.g. `1.0.6`) appears, tap **Install TF Update**, then confirm **Confirm TF Update**.
 6. **Wait for reboot**: Flashing takes a short while — **do not power off or remove the TF card** during flashing. The device reboots automatically into the updated OTA slot while preserving books, fonts, Anki progress (`.kprog`), and settings.
 
 ### Creating & Installing Anki Decks (.kanki)
