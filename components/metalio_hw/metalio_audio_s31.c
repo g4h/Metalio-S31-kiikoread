@@ -38,6 +38,7 @@
 #define AUDIO_MAX_CLIP_BYTES (256 * 1024)
 
 static SemaphoreHandle_t s_lock;
+static SemaphoreHandle_t s_hw_lock;
 static TaskHandle_t s_task;
 static i2s_chan_handle_t s_tx_chan;
 static bool s_uart_ready;
@@ -50,6 +51,17 @@ static atomic_int s_volume = 80;
 
 static uint8_t *s_pending_buf;
 static size_t s_pending_len;
+static int16_t s_pcm[AUDIO_CHUNK_BYTES * 2];
+static int32_t s_stereo[AUDIO_CHUNK_BYTES * 4];
+
+static bool audio_wait_abortable(int total_ms) {
+    for (int elapsed = 0; elapsed < total_ms; elapsed += 50) {
+        if (atomic_load(&s_stop_req)) return false;
+        int slice = total_ms - elapsed;
+        vTaskDelay(pdMS_TO_TICKS(slice > 50 ? 50 : slice));
+    }
+    return !atomic_load(&s_stop_req);
+}
 
 static bool uart_wait_mode1_ack(int timeout_ms) {
     uint8_t rx[128];
@@ -57,6 +69,7 @@ static bool uart_wait_mode1_ack(int timeout_ms) {
     size_t pos = 0;
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
     while (esp_timer_get_time() < deadline) {
+        if (atomic_load(&s_stop_req)) return false;
         int n = uart_read_bytes(BT_UART_NUM, rx, sizeof(rx), pdMS_TO_TICKS(20));
         if (n <= 0) continue;
         for (int i = 0; i < n; ++i) {
@@ -98,9 +111,10 @@ static bool ensure_bt_mode_locked(void) {
     }
 
     for (int attempt = 0; attempt < 2; ++attempt) {
+        if (atomic_load(&s_stop_req)) return false;
         uart_flush_input(BT_UART_NUM);
         uart_write_bytes(BT_UART_NUM, "AT+RX=2\r\n", 9);
-        vTaskDelay(pdMS_TO_TICKS(700));
+        if (!audio_wait_abortable(700)) return false;
         uart_flush_input(BT_UART_NUM);
         uart_write_bytes(BT_UART_NUM, "AT+MODE=1\r\n", 11);
         if (uart_wait_mode1_ack(1000)) {
@@ -109,7 +123,7 @@ static bool ensure_bt_mode_locked(void) {
             return true;
         }
         ESP_LOGW(TAG, "BT mode 1 ack retry (%d/2)", attempt + 1);
-        vTaskDelay(pdMS_TO_TICKS(300));
+        if (!audio_wait_abortable(300)) return false;
     }
     return false;
 }
@@ -188,8 +202,6 @@ static int32_t volume_scale_q16(int vol) {
 
 static void audio_worker(void *arg) {
     (void)arg;
-    int16_t pcm[AUDIO_CHUNK_BYTES * 2];
-    int32_t stereo[AUDIO_CHUNK_BYTES * 4];
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -198,14 +210,17 @@ static void audio_worker(void *arg) {
         s_pending_buf = NULL;
         s_pending_len = 0;
         if (!buf || len <= 4) {
+            xSemaphoreGive(s_lock);
             heap_caps_free(buf);
             atomic_store(&s_playing, false);
-            xSemaphoreGive(s_lock);
             continue;
         }
         atomic_store(&s_stop_req, false);
         atomic_store(&s_playing, true);
-        bool hw_ok = ensure_bt_mode_locked() && ensure_i2s_locked();
+        xSemaphoreGive(s_lock);
+
+        xSemaphoreTake(s_hw_lock, portMAX_DELAY);
+        bool hw_ok = !atomic_load(&s_stop_req) && ensure_bt_mode_locked() && ensure_i2s_locked();
         if (hw_ok) {
             anki_adpcm_state_t st;
             anki_adpcm_init(&st, buf);
@@ -214,17 +229,17 @@ static void audio_worker(void *arg) {
             while (pos < len && !atomic_load(&s_stop_req)) {
                 size_t chunk = len - pos;
                 if (chunk > AUDIO_CHUNK_BYTES) chunk = AUDIO_CHUNK_BYTES;
-                size_t samples = anki_adpcm_decode_chunk(&st, buf + pos, chunk, pcm);
+                size_t samples = anki_adpcm_decode_chunk(&st, buf + pos, chunk, s_pcm);
                 pos += chunk;
                 int32_t scale = volume_scale_q16(atomic_load(&s_volume));
                 for (size_t i = 0; i < samples; ++i) {
-                    int64_t v = (int64_t)pcm[i] * scale;
+                    int64_t v = (int64_t)s_pcm[i] * scale;
                     int32_t s32 = v > INT32_MAX ? INT32_MAX : (v < INT32_MIN ? INT32_MIN : (int32_t)v);
-                    stereo[i * 2] = s32;
-                    stereo[i * 2 + 1] = s32;
+                    s_stereo[i * 2] = s32;
+                    s_stereo[i * 2 + 1] = s32;
                 }
                 size_t written = 0;
-                esp_err_t err = i2s_channel_write(s_tx_chan, stereo, samples * 2 * sizeof(int32_t),
+                esp_err_t err = i2s_channel_write(s_tx_chan, s_stereo, samples * 2 * sizeof(int32_t),
                                                   &written, pdMS_TO_TICKS(250));
                 if (err != ESP_OK) {
                     ESP_LOGW(TAG, "i2s write err: %s", esp_err_to_name(err));
@@ -232,14 +247,14 @@ static void audio_worker(void *arg) {
                 }
             }
             /* Short zero tail so DMA flushes cleanly before muting PA. */
-            memset(stereo, 0, sizeof(stereo));
+            memset(s_stereo, 0, sizeof(s_stereo));
             size_t z_written = 0;
-            (void)i2s_channel_write(s_tx_chan, stereo, sizeof(stereo), &z_written, pdMS_TO_TICKS(100));
+            (void)i2s_channel_write(s_tx_chan, s_stereo, sizeof(s_stereo), &z_written, pdMS_TO_TICKS(100));
             (void)metalio_io_set(TCA_PA_EN_PIN, false);
         }
+        xSemaphoreGive(s_hw_lock);
         heap_caps_free(buf);
         atomic_store(&s_playing, false);
-        xSemaphoreGive(s_lock);
     }
 }
 
@@ -248,9 +263,12 @@ static bool ensure_worker(void) {
         s_lock = xSemaphoreCreateMutex();
         if (!s_lock) return false;
     }
+    if (!s_hw_lock) {
+        s_hw_lock = xSemaphoreCreateMutex();
+        if (!s_hw_lock) return false;
+    }
     if (!s_task) {
-        if (xTaskCreatePinnedToCoreWithCaps(audio_worker, "anki_audio", 4096, NULL, 4, &s_task, 0,
-                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        if (xTaskCreatePinnedToCore(audio_worker, "anki_audio", 4096, NULL, 4, &s_task, 0) != pdPASS) {
             s_task = NULL;
             return false;
         }
@@ -289,13 +307,20 @@ void metalio_audio_stop(void) {
 
 void metalio_audio_release(void) {
     atomic_store(&s_stop_req, true);
-    if (!s_lock) return;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    heap_caps_free(s_pending_buf);
-    s_pending_buf = NULL;
-    s_pending_len = 0;
-    release_i2s_locked();
-    xSemaphoreGive(s_lock);
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        heap_caps_free(s_pending_buf);
+        s_pending_buf = NULL;
+        s_pending_len = 0;
+        xSemaphoreGive(s_lock);
+    }
+    if (s_hw_lock && xSemaphoreTake(s_hw_lock, pdMS_TO_TICKS(600)) == pdTRUE) {
+        release_i2s_locked();
+        xSemaphoreGive(s_hw_lock);
+    } else {
+        (void)metalio_io_set(TCA_PA_EN_PIN, false);
+        if (s_hw_lock) ESP_LOGW(TAG, "audio release timed out waiting for worker");
+    }
 }
 
 bool metalio_audio_busy(void) {

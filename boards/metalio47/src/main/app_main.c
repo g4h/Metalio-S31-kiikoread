@@ -200,8 +200,10 @@ void app_main(void) {
     // A confirmed hardware boot, or a single-press/no-PIN power-on boot (so a quick tap that
     // already released before HW init isn't stopped on the lock gate), goes straight to the app;
     // other resets, double-press mode, and PIN mode keep the gate.
-    const bool direct_poweron = reset == ESP_RST_POWERON &&
-        (metalio_boot_power_key() || (!lock_pin_enabled() && app_settings_wake_presses() == 1));
+    const bool hw_poweron = (reset == ESP_RST_POWERON || reset == ESP_RST_EXT);
+    const bool direct_poweron = (hw_poweron &&
+        (metalio_boot_power_key() || (!lock_pin_enabled() && app_settings_wake_presses() == 1))) ||
+        (app_lock_boot_power_wake() && !lock_pin_enabled() && app_settings_wake_presses() == 1);
     const bool retain_lock = (pico_boot_has_resume() || pico_boot_lock_pending()) && !direct_poweron;
     (void)prepare_startup_frame(&hl,framebuffer,retain_lock,vcom_ok);
     rp_boot_mark("splash");

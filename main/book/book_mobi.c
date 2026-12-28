@@ -16,7 +16,17 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #endif
+
+static inline void mobi_yield_periodic(uint32_t iter) {
+#ifdef ESP_PLATFORM
+    if ((iter & 15u) == 15u) vTaskDelay(1);
+#else
+    (void)iter;
+#endif
+}
 
 #include "book_cover.h"
 
@@ -298,9 +308,12 @@ static esp_err_t decompress_palmdoc(const uint8_t *src, size_t src_len,
                 return ESP_ERR_INVALID_RESPONSE;
             }
             if (len + rlen > cap) {
-                uint8_t dummy = 0;
+                static const uint8_t zeros[16] = {0};
                 size_t old_len = len;
-                if (!buf_append(&dst, &len, &cap, &dummy, rlen)) { free(dst); return ESP_ERR_NO_MEM; }
+                if (rlen > sizeof(zeros) || !buf_append(&dst, &len, &cap, zeros, rlen)) {
+                    free(dst);
+                    return ESP_ERR_NO_MEM;
+                }
                 len = old_len;
             }
             for (size_t k = 0; k < rlen; ++k) {
@@ -419,7 +432,11 @@ static esp_err_t decompress_huff(const mobi_huff_t *h, const uint8_t *src, size_
 
     /* Replace call below with clean bit-exact recursive decoder */
     esp_err_t err = ESP_OK;
-    bit_state_t stk[MOBI_HUFF_MAX_DEPTH + 1];
+    bit_state_t *stk = mobi_psram_calloc(MOBI_HUFF_MAX_DEPTH + 1u, sizeof(bit_state_t));
+    if (!stk) {
+        free(dst);
+        return ESP_ERR_NO_MEM;
+    }
     unsigned sp = 0;
     stk[0] = (bit_state_t){src, src_len, 0, 0, 0, (int)(src_len * 8u)};
 
@@ -482,6 +499,7 @@ static esp_err_t decompress_huff(const mobi_huff_t *h, const uint8_t *src, size_
             stk[sp] = (bit_state_t){pdata, blen, 0, 0, 0, (int)(blen * 8u)};
         }
     }
+    free(stk);
     if (err != ESP_OK) {
         free(dst);
         return err;
@@ -784,6 +802,7 @@ static esp_err_t read_text_range(const book_mobi_t *book, uint32_t start_off, ui
         uint32_t r1 = book->rec_uncomp_off[r + 1u];
         if (r1 <= start_off) continue;
         if (r0 >= end_off) break;
+        mobi_yield_periodic(r);
         uint8_t *rec_data = NULL;
         size_t rec_len = 0;
         esp_err_t err = decompress_text_record(book, r, &rec_data, &rec_len);
@@ -1096,8 +1115,9 @@ static size_t find_split_point(const uint8_t *buf, size_t len, size_t max_pos) {
     size_t lo = MOBI_CHUNK_TARGET > 8192u ? MOBI_CHUNK_TARGET - 8192u : 0u;
     size_t hi = max_pos < len ? max_pos : len;
     for (size_t p = hi; p > lo + 4u; --p) {
-        if (buf[p - 1u] == '>' && (p >= 4u && (memcmp(buf + p - 4u, "</p>", 4) == 0 ||
-                                               memcmp(buf + p - 6u, "</div>", 6) == 0))) {
+        if (buf[p - 1u] == '>' &&
+            ((p >= 4u && memcmp(buf + p - 4u, "</p>", 4) == 0) ||
+             (p >= 6u && memcmp(buf + p - 6u, "</div>", 6) == 0))) {
             return p;
         }
     }
@@ -1115,6 +1135,7 @@ static esp_err_t index_flow_slices(book_mobi_t *book, uint32_t start_off, uint32
         uint32_t r1 = book->rec_uncomp_off[r + 1u];
         if (r1 <= start_off) continue;
         if (r0 >= end_off) break;
+        mobi_yield_periodic(r);
 
         uint8_t *rec = NULL;
         size_t rlen = 0;
@@ -1300,6 +1321,7 @@ esp_err_t book_mobi_open(const char *path, book_mobi_t **out) {
     uint32_t acc = 0;
     for (uint16_t r = 0; r < book->text_rec_count; ++r) {
         book->rec_uncomp_off[r] = acc;
+        mobi_yield_periodic(r);
         uint8_t *dec = NULL;
         size_t dlen = 0;
         err = decompress_text_record(book, r, &dec, &dlen);

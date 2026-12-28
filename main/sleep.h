@@ -46,6 +46,8 @@ void app_lock_feedback(EpdiyHighlevelState *hl);
 void app_lock_set_resume_ready(bool ready);
 /// 在硬件初始化前锁存深睡电源键唤醒原因。/ Capture a deep-sleep power wake before hardware initialization.
 void app_lock_capture_boot_wakeup(void);
+/// 返回开机前锁存的深睡电源键唤醒状态。/ Return whether deep-sleep boot woke via the power key EXT1 line.
+bool app_lock_boot_power_wake(void);
 /// 深睡保留物理锁图，卡就绪后恢复真实参考；NULL在解锁绘制前取消。
 /// Retain physical lock art across deep boot and restore references when media is ready; NULL cancels before unlock drawing.
 bool app_lock_resume_frame(EpdiyHighlevelState *hl);

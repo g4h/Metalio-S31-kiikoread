@@ -69,7 +69,7 @@ static esp_err_t get_device(uint8_t address, i2c_master_dev_handle_t *dev) {
     if (!bus || address>=128) return ESP_ERR_INVALID_STATE;
     if (!devices[address]) {
         i2c_device_config_t cfg={.dev_addr_length=I2C_ADDR_BIT_LEN_7,
-            .device_address=address,.scl_speed_hz=100000};
+            .device_address=address,.scl_speed_hz=100000,.scl_wait_us=10000};
         esp_err_t err=i2c_master_bus_add_device(bus,&cfg,&devices[address]);
         if (err!=ESP_OK) return err;
     }
@@ -77,24 +77,26 @@ static esp_err_t get_device(uint8_t address, i2c_master_dev_handle_t *dev) {
 }
 esp_err_t metalio_read(uint8_t a,uint8_t r,void *data,size_t n) {
     if (!mutex || !data || !n) return ESP_ERR_INVALID_STATE;
-    if (xSemaphoreTake(mutex,pdMS_TO_TICKS(100))!=pdTRUE) return ESP_ERR_TIMEOUT;
+    if (xSemaphoreTake(mutex,pdMS_TO_TICKS(250))!=pdTRUE) return ESP_ERR_TIMEOUT;
+    int xfer_ms = (a == 0x55) ? 200 : 100;
     i2c_master_dev_handle_t dev;
     esp_err_t err=get_device(a,&dev);
     if (err==ESP_OK && a==0x68) {
         // TPS65185 参考驱动在地址写与数据读之间发 STOP，不使用重复 START。
         // The TPS65185 reference driver uses STOP between pointer write and data read.
-        err=i2c_master_transmit(dev,&r,1,50);
-        if (err==ESP_OK) err=i2c_master_receive(dev,data,n,50);
-    } else if (err==ESP_OK) err=i2c_master_transmit_receive(dev,&r,1,data,n,50);
+        err=i2c_master_transmit(dev,&r,1,xfer_ms);
+        if (err==ESP_OK) err=i2c_master_receive(dev,data,n,xfer_ms);
+    } else if (err==ESP_OK) err=i2c_master_transmit_receive(dev,&r,1,data,n,xfer_ms);
     xSemaphoreGive(mutex); return err;
 }
 esp_err_t metalio_write(uint8_t a,uint8_t r,const void *data,size_t n) {
     if (!mutex || !data || !n || n>16) return ESP_ERR_INVALID_ARG;
-    if (xSemaphoreTake(mutex,pdMS_TO_TICKS(100))!=pdTRUE) return ESP_ERR_TIMEOUT;
+    if (xSemaphoreTake(mutex,pdMS_TO_TICKS(250))!=pdTRUE) return ESP_ERR_TIMEOUT;
+    int xfer_ms = (a == 0x55) ? 200 : 100;
     uint8_t bytes[17]; bytes[0]=r; memcpy(bytes+1,data,n);
     i2c_master_dev_handle_t dev;
     esp_err_t err=get_device(a,&dev);
-    if (err==ESP_OK) err=i2c_master_transmit(dev,bytes,n+1,50);
+    if (err==ESP_OK) err=i2c_master_transmit(dev,bytes,n+1,xfer_ms);
     xSemaphoreGive(mutex); return err;
 }
 esp_err_t metalio_write8(uint8_t a,uint8_t r,uint8_t value) { return metalio_write(a,r,&value,1); }
@@ -376,7 +378,7 @@ esp_err_t metalio_hw_init(void) {
     // 未通过锁屏/密码门禁前保持灭灯，供电复位不能短暂点亮。
     // Stay dark until the boot lock/PIN gate completes; a power reset must not flash the light.
     metalio_frontlight(0,50);
-    if(xTaskCreate(haptic_worker,"metalio_haptic",2048,NULL,3,&haptic_task)!=pdPASS)
+    if(xTaskCreate(haptic_worker,"metalio_haptic",3072,NULL,3,&haptic_task)!=pdPASS)
         ESP_LOGW(TAG,"Haptic worker unavailable");
     ESP_LOGI(TAG,"Metalio V1.5 S31: TCA9555 ready; frontlight=%s",fl_ready?"ready":"unavailable");
     return ESP_OK;

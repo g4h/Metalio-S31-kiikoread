@@ -36,7 +36,14 @@ static unsigned s_rejected_attempts;
 static bool s_reader_selection_confirmed;
 #endif
 static bool font_file(const char *path, struct stat *st) {
-    return path && stat(path, st) == 0 && S_ISREG(st->st_mode) && st->st_size > 0;
+    if (!path) return false;
+#if KIIKO_BOARD_METALIO47
+    char base[TTF_FONT_PATH_MAX];
+    ttf_font_split_path(path, base, sizeof(base), NULL);
+    return stat(base, st) == 0 && S_ISREG(st->st_mode) && st->st_size > 0;
+#else
+    return stat(path, st) == 0 && S_ISREG(st->st_mode) && st->st_size > 0;
+#endif
 }
 
 static const char* system_path(char fallback[TTF_FONT_PATH_MAX]) {

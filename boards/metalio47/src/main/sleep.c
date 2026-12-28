@@ -141,11 +141,13 @@ static bool s_lock_frame_cached;
 static cst836u_handle_t s_lock_sleep_touch;
 static bool s_boot_from_deep, s_boot_power_wake, s_boot_power_on;
 void app_lock_capture_boot_wakeup(void) {
-    s_boot_power_on=esp_reset_reason()==ESP_RST_POWERON;
-    s_boot_from_deep=esp_reset_reason()==ESP_RST_DEEPSLEEP;
-    s_boot_power_wake=s_boot_from_deep && esp_sleep_get_wakeup_cause()==ESP_SLEEP_WAKEUP_EXT1 &&
-        (esp_sleep_get_ext1_wakeup_status() & (UINT64_C(1)<<READ_PICO_IOE_INT_GPIO))!=0;
+    esp_reset_reason_t reason = esp_reset_reason();
+    s_boot_power_on = (reason == ESP_RST_POWERON || reason == ESP_RST_EXT);
+    s_boot_from_deep = (reason == ESP_RST_DEEPSLEEP);
+    s_boot_power_wake = s_boot_from_deep && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1 &&
+        (esp_sleep_get_ext1_wakeup_status() & (UINT64_C(1) << READ_PICO_IOE_INT_GPIO)) != 0;
 }
+bool app_lock_boot_power_wake(void) { return s_boot_power_wake; }
 static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc, cst836u_handle_t touch, bool *key_wake, int64_t wake_by, bool off_at_deadline);
 void app_lock_set_resume_ready(bool ready) { s_lock_deep_ready = ready; }
 
@@ -892,7 +894,8 @@ static void lock_restore_key_wake(void) {
     if(err!=ESP_OK) ESP_LOGE(TAG,"S31 sleep input restore: %s",esp_err_to_name(err));
 }
 
-static bool lock_prepare_key_wake(void) {
+static bool lock_prepare_key_wake(bool *key_seen) {
+    if (key_seen) *key_seen = false;
     if(read_pico_pmu_keys_pause()!=ESP_OK) return false;
     esp_err_t err=metalio_prepare_key_wake();
     bool idle=false;
@@ -901,6 +904,10 @@ static bool lock_prepare_key_wake(void) {
     for(unsigned tries=0;err==ESP_OK && tries<30;tries++) {
         uint16_t inputs;
         err=metalio_io_read(&inputs);
+        if(err==ESP_OK && !(inputs&(1u<<15))) {
+            if (key_seen) *key_seen = true;
+            break;
+        }
         if(err==ESP_OK && (inputs&(1u<<15)) && read_pico_ioe_int_level()!=0) { idle=true; break; }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -948,6 +955,13 @@ static esp_err_t lock_power_off_parked(void) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     return ESP_ERR_TIMEOUT; // 实际断电不返回。/ An actual power cut never returns.
 }
+static bool lock_confirm_ext1_power_wake(void) {
+    uint16_t inputs = 0xffff;
+    if (metalio_io_read(&inputs) != ESP_OK) return false;
+    if (!(inputs & (1u << 15))) return true;
+    // 快按已在唤醒前松手时，读 IO 输入若同时清除了 TCA9555 锁存的 INT，即确认为真实电源键短按。
+    return read_pico_ioe_int_level() != 0;
+}
 static bool lock_check_shared_irq_wake(bool *key_irq, bool *power_confirmed) {
     if (read_pico_ioe_int_level() != 0) return false;
     if (metalio_confirm_power_key()) {
@@ -992,7 +1006,21 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
     if(err==ESP_OK && lock_take_key_wakeup()) {
         *key_wake=true; err=ESP_ERR_INVALID_STATE;
     }
-    if(err==ESP_OK) { keys_ready=lock_prepare_key_wake(); if(!keys_ready) err=ESP_ERR_INVALID_STATE; }
+    if(err==ESP_OK) {
+        bool prepare_key_seen = false;
+        keys_ready = lock_prepare_key_wake(&prepare_key_seen);
+        if(!keys_ready) {
+            if (prepare_key_seen) {
+                if (app_settings_wake_presses() == 1) {
+                    *key_wake = true;
+                } else {
+                    read_pico_pmu_latch_power_wakeup();
+                    if (lock_take_key_wakeup()) *key_wake = true;
+                }
+            }
+            err=ESP_ERR_INVALID_STATE;
+        }
+    }
     if(err==ESP_OK) err=esp_sleep_enable_timer_wakeup(lock_light_sleep_slice_us(wake_by));
     if(err==ESP_OK && metalio_usb_blocks_sleep()) err=ESP_ERR_INVALID_STATE;
     if(err==ESP_OK) {
@@ -1012,7 +1040,7 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
             key_irq=(causes & (1u<<ESP_SLEEP_WAKEUP_EXT1))!=0;
             // 恢复方向和慢挂卡之前验证P17；定时/USB/共享线毛刺不能补造解锁事件。
             // Verify P17 before direction/media restoration; timers, USB and shared-line glitches cannot synthesize unlocks.
-            if(key_irq)power_confirmed=metalio_confirm_power_key();
+            if(key_irq)power_confirmed=lock_confirm_ext1_power_wake();
             if(key_irq || !(causes & (1u<<ESP_SLEEP_WAKEUP_TIMER)) ||
                 (wake_by && esp_timer_get_time()>=wake_by)) break;
             // 定时切片仅检查USB和共享唤醒线；保持TF/字体/LCD和电源轨关闭。
@@ -1047,11 +1075,9 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
                         uint16_t inputs = 0xffff;
                         kw_err = metalio_io_read(&inputs);
                         if (kw_err == ESP_OK && !(inputs & (1u << 15))) {
-                            if (metalio_confirm_power_key()) {
-                                key_irq = true;
-                                power_confirmed = true;
-                                break;
-                            }
+                            key_irq = true;
+                            power_confirmed = true;
+                            break;
                         }
                         if (kw_err == ESP_OK && (inputs & (1u << 15)) && read_pico_ioe_int_level() != 0) {
                             irq_idle = true;
@@ -1064,9 +1090,7 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
                     (void)metalio_hold_for_light_sleep();
                     bool irq_stuck = false;
                     if (!key_irq && kw_err == ESP_OK && irq_idle && read_pico_ioe_int_level() == 0) {
-                        uint16_t inputs = 0xffff;
-                        (void)metalio_io_read(&inputs);
-                        if (!(inputs & (1u << 15)) && metalio_confirm_power_key()) {
+                        if (lock_confirm_ext1_power_wake()) {
                             key_irq = true;
                             power_confirmed = true;
                         } else {
@@ -1128,10 +1152,16 @@ static esp_err_t lock_light_sleep_once(sc7a20h_handle_t acc,cst836u_handle_t tou
         ESP_LOGW(TAG,"S31 wake media pending: %s",esp_err_to_name(restored_io));
     ESP_LOGI(TAG,"S31 wake peripherals_ms=%lld media=%s",
         (long long)((esp_timer_get_time()-restore_at)/1000),esp_err_to_name(restored_io));
-    // GPIO仅唤醒CPU，双击才解锁；未完成时回到保留待机收齐按键。/ GPIO wakes only the CPU; retain standby until the sampled double click completes.
+    // 单击模式下已确认的 EXT1 电源键唤醒直接解锁；双击模式仍须收齐两次短按。
     if(key_irq){
-        if(lock_take_key_wakeup())*key_wake=true;
-        else if(err==ESP_OK)err=ESP_ERR_INVALID_STATE;
+        if(power_confirmed && app_settings_wake_presses()==1) {
+            read_pico_pmu_drain_events();
+            *key_wake=true;
+        } else if(lock_take_key_wakeup()) {
+            *key_wake=true;
+        } else if(err==ESP_OK) {
+            err=ESP_ERR_INVALID_STATE;
+        }
     }
     // 恢复失败仍保持锁屏；仅真正的电源键可交给PIN/解锁逻辑。
     // Restore failure retains the lock; only a real power wake reaches PIN/unlock handling.
@@ -1191,7 +1221,7 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
         if(restore_radios) { ble_pt_resume_after_sleep(); read_pico_transfer_resume_after_sleep(); }
         return err;
     }
-    if (mode == APP_SLEEP_DEEP && !lock_prepare_key_wake()) {
+    if (mode == APP_SLEEP_DEEP && !lock_prepare_key_wake(NULL)) {
         if(restore_radios) { ble_pt_resume_after_sleep(); read_pico_transfer_resume_after_sleep(); }
         return ESP_ERR_INVALID_STATE;
     }
@@ -1483,8 +1513,13 @@ void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h
             // A hardware power-on with a confirmed power-key press, or in single-press/no-PIN mode
             // (so a quick power-on tap released before HW init doesn't require a second press),
             // restores directly; other resets, double-click mode, and PIN verification keep the gate.
-            const bool direct_poweron = s_boot_power_on &&
-                (metalio_boot_power_key() || app_settings_wake_presses() == 1);
+            const bool direct_poweron = (s_boot_power_on &&
+                (metalio_boot_power_key() || app_settings_wake_presses() == 1)) ||
+                (s_boot_power_wake && app_settings_wake_presses() == 1);
+            ESP_LOGI(TAG, "boot gate power_on=%u deep_wake=%u boot_key=%u presses=%u direct=%u",
+                     (unsigned)s_boot_power_on, (unsigned)s_boot_power_wake,
+                     (unsigned)metalio_boot_power_key(), (unsigned)app_settings_wake_presses(),
+                     (unsigned)direct_poweron);
             if (!direct_poweron) {
                 // 深睡的已确认单击沿用本次唤醒，不要求用户再按一次。/ Consume the confirmed single deep-wake key without requiring another press.
                 if(s_boot_power_wake && metalio_boot_power_key() && app_settings_wake_presses()==1)

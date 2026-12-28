@@ -40,6 +40,7 @@ set(main_requires
     esp_pm
     esp_app_format
     app_update
+    espcoredump
     esp_http_client
     mbedtls
     espressif__cjson

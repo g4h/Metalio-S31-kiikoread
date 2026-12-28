@@ -105,8 +105,6 @@ static atomic_bool s_bq_configuring;
 static atomic_bool s_bq_chip_soc;
 static atomic_bool s_bq_deferred_uv;
 static int64_t s_bq_retry_at_us;
-static int s_chip_shown_pct = -1;
-static int64_t s_chip_step_us;
 
 esp_err_t read_pico_pmu_keys_pause(void) {
     portENTER_CRITICAL(&key_lock);
@@ -553,7 +551,7 @@ static void metalio_gauge_nvs_save(bool force, int64_t now) {
     if (!s_gauge.initialized || s_gauge.shown_pct < 0) return;
     int delta = s_gauge.last_saved_pct >= 0 ? (s_gauge.shown_pct - s_gauge.last_saved_pct) : 100;
     if (delta < 0) delta = -delta;
-    if (!force && (delta < 2 || (now - s_gauge.last_nvs_save_us < INT64_C(120000000)))) return;
+    if (!force && (delta < 5 || (now - s_gauge.last_nvs_save_us < INT64_C(900000000)))) return;
 
     int64_t fcc_mas = (int64_t)s_gauge.fcc_mah * 3600LL;
     int64_t pm = (s_gauge.rem_mas * 1000LL + fcc_mas / 2LL) / fcc_mas;
@@ -583,7 +581,7 @@ static void metalio_gauge_nvs_save(bool force, int64_t now) {
 #define METALIO_STATS_NVS_MAGIC  UINT32_C(0x4D425331)
 #define METALIO_RTC_VALID_MIN    UINT32_C(1700000000)
 #define METALIO_RTC_VALID_MAX    UINT32_C(4102444799)
-#define METALIO_STATS_SAVE_US    INT64_C(300000000)
+#define METALIO_STATS_SAVE_US    INT64_C(900000000)
 
 typedef struct {
     uint32_t magic;
@@ -771,7 +769,9 @@ void read_pico_pmu_stats_set_active(bool active) {
 }
 
 void read_pico_pmu_stats_flush(void) {
-    metalio_bstats_save(true, esp_timer_get_time());
+    int64_t now = esp_timer_get_time();
+    if (s_gauge.initialized) metalio_gauge_nvs_save(true, now);
+    metalio_bstats_save(true, now);
 }
 
 bool read_pico_pmu_get_battery_stats(pmu_battery_stats_t *out) {
@@ -814,9 +814,13 @@ static int metalio_gauge_update(unsigned mv, bool current_ok, int current_ma,
         if (s_gauge.nvs_loaded && ocv_delta <= 120) {
             int64_t init_pm = ((int64_t)s_gauge.nvs_boot.soc_permille * 2LL + (int64_t)ocv_pm) / 3LL;
             s_gauge.rem_mas = (init_pm * fcc_mas) / 1000LL;
-            s_gauge.shown_pct = s_gauge.nvs_boot.shown_pct;
             if (s_gauge.nvs_boot.full_confirmed && mv >= METALIO_BAT_FULL_EXIT_MV) {
                 s_gauge.full_confirmed = true;
+                s_gauge.shown_pct = 100;
+            } else {
+                s_gauge.shown_pct = (int)((init_pm + 5LL) / 10LL);
+                if (s_gauge.shown_pct >= 100) s_gauge.shown_pct = 99;
+                if (s_gauge.shown_pct < 0) s_gauge.shown_pct = 0;
             }
         } else {
             s_gauge.rem_mas = ocv_mas;
@@ -965,8 +969,6 @@ static void battery(void) {
     bool mv_ok = false;
     bool current_ok = false;
     int current_ma = 0;
-    bool used_chip_soc = false;
-    int chip_pct = -1;
     int raw_bq_soc = -1;
     uint16_t raw_bq_fcc = 0;
 
@@ -974,8 +976,6 @@ static void battery(void) {
         if (had_valid) {
             mv = state.battery_mv;
             mv_ok = (mv >= 2500u && mv <= 5000u);
-            chip_pct = (int)(state.soc_permille / 10u);
-            used_chip_soc = atomic_load(&s_bq_chip_soc);
         }
     } else if (atomic_load(&s_bq_chip_soc)) {
         uint8_t data[BQ_REG_DESIGN_CAP - BQ_REG_VOLTAGE + 2];
@@ -1004,26 +1004,6 @@ static void battery(void) {
                 atomic_store(&s_bq_chip_soc, false);
                 s_bq_retry_at_us = 0;
                 bq_start_config_async();
-            } else if (mv_ok && gauging && soc <= 100u && fcc != 0u) {
-                int64_t step_elapsed = s_chip_step_us ? (now - s_chip_step_us) : 0;
-                if (s_chip_shown_pct < 0 || (int)soc > s_chip_shown_pct ||
-                    step_elapsed >= INT64_C(300000000)) {
-                    s_chip_shown_pct = (int)soc;
-                    s_chip_step_us = now;
-                } else if ((int)soc < s_chip_shown_pct && step_elapsed >= INT64_C(30000000)) {
-                    int max_step = (int)(step_elapsed / INT64_C(30000000));
-                    int diff = s_chip_shown_pct - (int)soc;
-                    s_chip_shown_pct -= (diff < max_step) ? diff : max_step;
-                    s_chip_step_us = now;
-                }
-                chip_pct = s_chip_shown_pct;
-                used_chip_soc = true;
-                int64_t fcc_mas = (int64_t)s_gauge.fcc_mah * 3600LL;
-                s_gauge.initialized = true;
-                s_gauge.rem_mas = ((int64_t)chip_pct * fcc_mas) / 100LL;
-                s_gauge.shown_pct = chip_pct;
-                s_gauge.last_sample_us = now;
-                s_gauge.last_step_us = now;
             }
         }
     } else {
@@ -1098,15 +1078,10 @@ static void battery(void) {
 
     int pct = -1;
     if (mv_ok) {
-        if (used_chip_soc) {
-            pct = chip_pct;
-            metalio_gauge_nvs_save(false, now);
-        } else {
-            const bool raw_charging = current_ok ? (current_ma > 5) : charging;
-            const bool discharging = current_ok ? (current_ma < -5) : !charging;
-            pct = metalio_gauge_update(mv, current_ok, current_ma, raw_charging, discharging,
-                                       vbus_present, charger_term_full, now);
-        }
+        const bool raw_charging = current_ok ? (current_ma > 5) : charging;
+        const bool discharging = current_ok ? (current_ma < -5) : !charging;
+        pct = metalio_gauge_update(mv, current_ok, current_ma, raw_charging, discharging,
+                                   vbus_present, charger_term_full, now);
         state.battery_mv = (uint16_t)mv;
         state.soc_permille = (uint16_t)(pct * 10);
         state.flags |= PMU_STATUS_BATTERY_VALID;
@@ -1123,8 +1098,7 @@ static void battery(void) {
     const bool ui_charging = (current_ok ? (current_ma > 5 || (charger_ok && chg_stat != 0u)) : charging) &&
                              (pct < 100);
     if (mv_ok && pct >= 0) {
-        const bool full_event = (pct == 100) &&
-            (vbus_present || charging || (!used_chip_soc && s_gauge.full_confirmed));
+        const bool full_event = (pct == 100) && (vbus_present || charging || s_gauge.full_confirmed);
         metalio_bstats_note_battery(pct, full_event, now);
     }
     state.charge_state=known?(charging?PMU_CHARGE_CHARGING:PMU_CHARGE_NOT_CHARGING):PMU_CHARGE_UNKNOWN;
@@ -1133,7 +1107,7 @@ static void battery(void) {
 
     static unsigned s_uv_hits = 0;
     if (mv_ok && !vbus_present && !charging && (!current_ok || current_ma <= 5) &&
-        (mv <= CX_UV_SHUTDOWN_MV || (used_chip_soc && pct == 0))) {
+        (mv <= CX_UV_SHUTDOWN_MV || (pct == 0 && mv <= 3335u))) {
         if (++s_uv_hits >= 3) {
             ESP_LOGW("metalio_power", "UV protect shutdown mv=%u pct=%d", mv, pct);
             if (s_gauge.initialized) metalio_gauge_nvs_save(true, now);
@@ -1150,14 +1124,14 @@ static void battery(void) {
     static uint32_t previous=UINT32_MAX;
     static int prev_logged_pct = -2;
     const uint32_t status=(charger_ok?(uint32_t)charger|((uint32_t)control<<8)|((uint32_t)otg<<16):0x00ffffffu)|
-        (ui_charging?0x01000000u:0)|(current_ok?0x02000000u:0)|(used_chip_soc?0x04000000u:0);
+        (ui_charging?0x01000000u:0)|(current_ok?0x02000000u:0);
     int pct_diff = (prev_logged_pct >= 0 && pct >= 0) ? (pct - prev_logged_pct) : 0;
     if (pct_diff < 0) pct_diff = -pct_diff;
     if(status!=previous || (mv_ok && pct_diff >= 5)){
         previous=status;
         prev_logged_pct=pct;
-        ESP_LOGI("metalio_power","battery valid=%u mode=%s mv=%u soc=%u raw_soc=%d fcc=%u current=%s/%d mA charging=%u charger=%s status=%02x control=%02x otg=%02x",
-            (unsigned)((state.flags&PMU_STATUS_BATTERY_VALID)!=0),used_chip_soc?"chip":"sw",
+        ESP_LOGI("metalio_power","battery valid=%u mode=sw mv=%u soc=%u raw_soc=%d fcc=%u current=%s/%d mA charging=%u charger=%s status=%02x control=%02x otg=%02x",
+            (unsigned)((state.flags&PMU_STATUS_BATTERY_VALID)!=0),
             state.battery_mv,state.soc_permille,raw_bq_soc,(unsigned)raw_bq_fcc,
             current_ok?"valid":"unavailable",current_ma,(unsigned)ui_charging,
             charger_ok?"online":"unavailable",charger,control,otg);
@@ -1174,7 +1148,7 @@ esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus,const read_pico_pmu_con
         battery();
         bq_start_config_async();
     }
-    if (ready && !key_task && xTaskCreate(key_feed,"metalio_keys",2048,NULL,5,&key_task)!=pdPASS) ready=false;
+    if (ready && !key_task && xTaskCreate(key_feed,"metalio_keys",3072,NULL,5,&key_task)!=pdPASS) ready=false;
     return ready?ESP_OK:ESP_ERR_INVALID_STATE;
 }
 esp_err_t read_pico_pmu_deinit(void) { if(key_task) {vTaskDelete(key_task);key_task=NULL;} ready=false; return ESP_OK; }
